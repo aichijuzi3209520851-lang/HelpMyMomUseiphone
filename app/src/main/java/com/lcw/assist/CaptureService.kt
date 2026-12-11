@@ -312,7 +312,7 @@ class CaptureService : Service() {
             null
         } ?: return
         try {
-            if (!videoOpen || stopping) return
+            if (stopping) return
             val acquiredAt = System.currentTimeMillis()
             val now = SystemClock.elapsedRealtime()
             if (now - lastSend < 1000L / fpsOf(tier)) return

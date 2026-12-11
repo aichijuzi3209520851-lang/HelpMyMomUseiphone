@@ -58,6 +58,7 @@ class LinkService : Service() {
 
     override fun onDestroy() {
         running = false
+        stopRequested = false
         finishStart(false)
         cancelRequest()
         instance = null
@@ -102,6 +103,7 @@ class LinkService : Service() {
     }
 
     companion object {
+        private var stopRequested = false
         private const val ACT_SESSION = "com.lcw.assist.action.SESSION"
         const val ACT_DECLINE = "com.lcw.assist.action.DECLINE"
         const val ACT_END = "com.lcw.assist.action.END"
@@ -127,6 +129,10 @@ class LinkService : Service() {
         }
 
         fun startSession(ctx: Context, done: (Boolean) -> Unit) {
+            if (stopRequested) {
+                handler.postDelayed({ if (Link.session.value == Session.IDLE) startSession(ctx, done) }, 100)
+                return
+            }
             if (running) { done(true); return }
             if (starts.isNotEmpty()) return
             starts.add(done)
@@ -145,6 +151,7 @@ class LinkService : Service() {
         }
 
         fun stop(ctx: Context) {
+            stopRequested = instance != null
             ctx.stopService(Intent(ctx, LinkService::class.java))
         }
 

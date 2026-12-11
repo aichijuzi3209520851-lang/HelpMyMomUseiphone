@@ -301,6 +301,7 @@ object Link {
         endSession()
         dropConnection()
         relay = transport
+        endedSids.clear()
         deadlines = SessionDeadlines(clock)
         _paired.value = prefs.paired
         _receiveEnabled.value = prefs.receiveEnabled
@@ -513,6 +514,7 @@ object Link {
     // ------------------------------------------------------------- 消息分发
 
     private fun onText(o: JSONObject) {
+        pollDeadlines()
         when (o.optString(Proto.T)) {
             Proto.WELCOME -> {
                 val role = o.optJSONObject("self")?.optString("role")
@@ -716,7 +718,8 @@ object Link {
     }
 
     private fun beginRequest() {
-        if (_session.value != Session.IDLE || !_connected.value || !_peerOnline.value) { LinkService.stop(App.app); return }
+        if (_session.value != Session.IDLE) return
+        if (!_connected.value || !_peerOnline.value) { LinkService.stop(App.app); return }
         _endedReason.value = null
         resumeSid = 0
         currentSid = Random.nextLong(1L, Long.MAX_VALUE)
@@ -887,7 +890,11 @@ object Link {
     // ------------------------------------------------------------- 被协助端
 
     private fun onRequest(sid: Long) {
-        if (sid == 0L) return
+        if (sid <= 0L) return
+        if (sid in endedSids) {
+            send(Proto.obj(Proto.END).put("sid", sid).put("reason", Proto.R_PEER))
+            return
+        }
         if (_session.value != Session.IDLE && sid != currentSid) {
             send(Proto.obj(Proto.DECLINE).put("sid", sid).put("reason", Proto.R_BUSY))
             return
@@ -1060,6 +1067,10 @@ object Link {
 
     private fun endLocal(reason: String) {
         if (_session.value == Session.IDLE && currentSid == 0L) return
+        if (currentSid != 0L) {
+            endedSids.add(currentSid)
+            if (endedSids.size > 100) endedSids.remove(endedSids.first())
+        }
         currentSid = 0
         deadlines.clear()
         _endedReason.value = reason
@@ -1082,6 +1093,8 @@ object Link {
         CaptureService.stopNow(reason)
         if (isController) LinkService.stop(App.app)
     }
+
+    private val endedSids = linkedSetOf<Long>()
 
     fun closeVideo() {
         videoGen++

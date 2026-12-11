@@ -1,0 +1,243 @@
+package com.lcw.assist
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.lifecycle.Lifecycle
+import androidx.test.core.app.ActivityScenario
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import okhttp3.Request
+import okhttp3.WebSocket
+import okio.ByteString
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** 仿真网络用于状态与服务生命周期验证，不模拟投屏授权成功。 */
+@RunWith(AndroidJUnit4::class)
+class AssistanceFlowTest {
+    @get:Rule val compose = createEmptyComposeRule()
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val context get() = instrumentation.targetContext
+    private var scenario: ActivityScenario<MainActivity>? = null
+    private lateinit var transport: FakeRelay
+    private var now = 100L
+    private fun main(block: () -> Unit) = instrumentation.runOnMainSync(block)
+
+    @Before fun prepare() {
+        main {
+            Link.setup(context); Link.endSession(); LinkService.stop(context)
+            Link.prefs.clearAll(); Link.prefs.host = "127.0.0.1"
+            transport = FakeRelay()
+            Link.useTransport(transport) { now }
+        }
+    }
+    @After fun cleanup() {
+        main { Link.endSession(); LinkService.stop(context) }
+        scenario?.close()
+    }
+    private fun launchPaired(role: String = "controller") {
+        main {
+            Link.prefs.onboarded = true
+            Link.prefs.savePairing("isolated-test-token", "self", "peer", "Test Phone", role)
+            Link.useTransport(transport) { now }
+        }
+        scenario = ActivityScenario.launch(MainActivity::class.java)
+        main {
+            transport.receive(JSONObject().put("t", "welcome").put("self", JSONObject().put("role", role))
+                .put("peer", JSONObject().put("name", "Test Phone").put("online", true).put("protocol", 2)))
+            if (role == "controller") transport.receive(JSONObject().put("t", "perms").put("overlay",true).put("notif",true).put("service",true).put("receive",true))
+        }
+    }
+    private fun request(): Long {
+        main { Link.request() }
+        compose.waitUntil(6000) { Link.session.value == Session.REQUESTED }
+        return Link.sid
+    }
+    private fun receive(t: String, id: Long = Link.sid, reason: String? = null) {
+        main { transport.receive(JSONObject().put("t",t).put("sid",id).apply { if (reason != null) put("reason",reason) }) }
+    }
+
+    @Test fun guideAndPairInputAreAccessible() {
+        scenario = ActivityScenario.launch(MainActivity::class.java)
+        compose.onNodeWithText("开始设置").performClick()
+        compose.onNodeWithText("我去帮助对方").performClick()
+        compose.onNode(androidx.compose.ui.test.hasContentDescription("配对码输入框")).performTextInput("123456")
+        compose.waitUntil(3000) { transport.claims == 1 }
+    }
+    @Test fun requestSurvivesBackgroundAndOldNotificationCannotEndIt() {
+        launchPaired(); val id = request()
+        scenario!!.moveToState(Lifecycle.State.CREATED)
+        main {
+            assertTrue(LinkService.running); assertEquals(Session.REQUESTED,Link.session.value)
+            ActionReceiver().onReceive(context,Intent().setAction(LinkService.ACT_END).putExtra("sid",id+1))
+            assertEquals(Session.REQUESTED,Link.session.value)
+            ActionReceiver().onReceive(context,Intent().setAction(LinkService.ACT_END).putExtra("sid",id))
+            assertEquals(Session.IDLE,Link.session.value)
+        }
+    }
+    @Test fun consentTimeoutNotifiesPeerAndRejectsLateGrant() {
+        launchPaired(); val id = request(); receive("accept",id)
+        main { assertTrue(Link.canUseConsent(id)); now += 90_000; Link.pollDeadlines()
+            assertEquals(Session.IDLE,Link.session.value); assertFalse(Link.canUseConsent(id))
+            assertTrue(transport.sent.any { it.optString("t") == "end" && it.optString("reason") == "consent_timeout" }) }
+    }
+    @Test fun peerEndWorksForHelperAndIsIdempotent() {
+        launchPaired(); val id = request(); receive("end",id)
+        val count = transport.sent.size; receive("end",id)
+        main { assertEquals(Session.IDLE,Link.session.value); assertEquals(count,transport.sent.size) }
+    }
+    @Test fun requestDeadlineAndDeclineAreDistinct() {
+        launchPaired(); val id = request(); receive("decline",id,"declined")
+        main { assertEquals("declined",Link.endedReason.value) }
+        request(); main { now += 60_000; Link.pollDeadlines(); assertEquals("request_timeout",Link.endedReason.value) }
+    }
+    @Test fun offlineUnpairRetainsCredentialsAndResetDoesNotSucceed() {
+        launchPaired(); var done = false
+        main { Link.unpair { done = true } }
+        compose.waitUntil(3000) { transport.unpairs == 1 }
+        instrumentation.waitForIdleSync()
+        main { assertFalse(done); assertTrue(Link.prefs.paired); assertTrue(Link.paired.value) }
+        main { Link.reset { done = true } }
+        compose.waitUntil(3000) { transport.unpairs == 2 }
+        instrumentation.waitForIdleSync()
+        main { assertFalse(done); assertTrue(Link.prefs.paired) }
+    }
+    @Test fun helpeeRejectsBusyRequestAndHonorsPeerEnd() {
+        launchPaired("helpee")
+        compose.waitUntil(6000) { LinkService.running }
+        receive("req",17); receive("req",18)
+        main { assertEquals(17L,Link.sid); assertEquals(Session.REQUESTED,Link.session.value)
+            assertTrue(transport.sent.any { it.optLong("sid") == 18L && it.optString("reason") == "busy" }) }
+        receive("end",17)
+        main { assertEquals(Session.IDLE,Link.session.value); assertTrue(LinkService.running) }
+    }
+    @Test fun duplicateRequestDoesNotExtendHelpeeDeadline() {
+        launchPaired("helpee"); compose.waitUntil(6000) { LinkService.running }
+        receive("req",17); main { now += 59_000 }; receive("req",17)
+        main { now += 1000; Link.pollDeadlines(); assertEquals("request_timeout",Link.endedReason.value) }
+        receive("req",17)
+        main { assertEquals(Session.IDLE,Link.session.value) }
+    }
+    @Test fun expiredRequestRejectsAcceptBeforeNextTimerPoll() {
+        launchPaired(); request(); main { now += 60_000 }; receive("accept")
+        main { assertEquals(Session.IDLE,Link.session.value); assertEquals("request_timeout",Link.endedReason.value) }
+    }
+    @Test fun serverIdentityRepairsLocalRoleAndLegacyReceiveDefaultsOn() {
+        launchPaired()
+        main {
+            transport.receive(JSONObject().put("t","welcome").put("self",JSONObject().put("role","helpee")))
+            assertEquals("helpee",Link.prefs.role)
+            context.getSharedPreferences("assist",Context.MODE_PRIVATE).edit().remove("receive_enabled").commit()
+            assertTrue(Link.prefs.receiveEnabled)
+            Link.prefs.receiveEnabled = false
+            assertFalse(Prefs(context).receiveEnabled)
+            assertEquals("isolated-test-token",Link.prefs.token)
+        }
+    }
+    @Test fun videoRecoveryKeepsOriginalDeadlineAndRejectsOldViewportFrames() {
+        launchPaired(); request(); receive("accept"); receive("ready")
+        main {
+            transport.receive(JSONObject().put("t","meta").put("sid",Link.sid).put("w",100).put("h",200)
+                .put("dw",100).put("dh",200).put("rev",2).put("frameFloor",10))
+            fun frame(no: Int) = ByteArray(16).apply { this[3] = no.toByte(); this[12] = 0xFF.toByte(); this[13] = 0xD8.toByte() }
+            transport.videoBytes(frame(9)); assertNull(Link.frames.value)
+            transport.videoBytes(frame(10)); assertNotNull(Link.frames.value)
+            transport.videoFail("broken"); assertTrue(Link.recovering.value)
+            now += 29_000; transport.videoFail("again"); now += 1000; Link.pollDeadlines()
+            assertEquals("recovery_timeout",Link.endedReason.value)
+        }
+    }
+    @Test fun recoveryDeadlineAndOfflineLocalEnd() {
+        launchPaired(); request(); receive("accept")
+        main { transport.fail("offline"); assertTrue(Link.recovering.value); now += 30_000; Link.pollDeadlines()
+            assertEquals("recovery_timeout",Link.endedReason.value); assertEquals(Session.IDLE,Link.session.value) }
+    }
+    @Test fun successfulResetClearsRuntimeAndStoredIdentity() {
+        launchPaired(); var done = false
+        main { transport.unpairFails = false; Link.reset { done = true } }
+        compose.waitUntil(3000) { done }
+        main { assertFalse(Link.prefs.paired); assertFalse(Link.paired.value); assertNull(Link.prefs.role); assertFalse(Link.prefs.onboarded); assertEquals(Session.IDLE,Link.session.value) }
+    }
+    @Test fun repeatedStartAndEndDoesNotAccumulateServices() {
+        launchPaired()
+        repeat(10) { val id = request(); main { Link.endSession(); assertEquals(Session.IDLE,Link.session.value); assertFalse(Link.canUseConsent(id)) }
+            compose.waitUntil(3000) { !LinkService.running } }
+    }
+    @Test fun immediateNewRequestWaitsUntilPreviousServiceStops() {
+        launchPaired(); val old = request()
+        main { Link.endSession(); Link.request() }
+        compose.waitUntil(6000) { Link.session.value == Session.REQUESTED }
+        main { assertNotEquals(old,Link.sid); assertTrue(LinkService.running) }
+    }
+    @Test fun projectionUsesSystemConsentAndSurvivesTenRotations() {
+        org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("projection") == "true")
+        launchPaired("helpee")
+        main { assertTrue(android.provider.Settings.canDrawOverlays(context)) }
+        compose.waitUntil(6000) { LinkService.running }
+        receive("req",17)
+        compose.onNodeWithText("同意共享屏幕").performClick()
+        // 系统授权由系统界面完成；测试从不使用 appops 或伪造授权结果。
+        compose.waitUntil(120_000) { Link.session.value == Session.LIVE }
+        compose.waitUntil(10000) { transport.videoFrames > 0 }
+        val count = transport.videoFrames
+        for (i in 0 until 10) {
+            scenario!!.onActivity { it.requestedOrientation = if (i%2 == 0) android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
+            Thread.sleep(700)
+            main { assertEquals(Session.LIVE,Link.session.value) }
+        }
+        compose.waitUntil(10000) { transport.videoFrames > count }
+        main {
+            transport.receive(JSONObject().put("t","ink").put("sid",17).put("rev",Link.meta.value!!.rev)
+                .put("id",1).put("seq",0).put("tool","pen").put("color","red").put("final",true)
+                .put("pts",org.json.JSONArray(listOf(0.1,0.1,0.8,0.8))))
+            assertEquals(1,Link.annotations.value.strokes.size)
+        }
+        main { Link.endSession(); assertFalse(CaptureService.active); assertTrue(Link.annotations.value.strokes.isEmpty()) }
+    }
+    @Test fun roleAndServerCannotChangeWhilePaired() {
+        launchPaired()
+        main { Link.prefs.role = "helpee"; assertEquals("controller",Link.prefs.role); Link.prefs.host = "other.invalid"; assertEquals("127.0.0.1",Link.prefs.host) }
+        compose.onNodeWithText("设置与帮助").performClick()
+        compose.onNodeWithText("解除配对后可改").assertExists()
+    }
+    @Test fun staleControlCallbacksDoNotMutateNewConnection() {
+        launchPaired(); val old = transport.receive
+        main { Link.reconnect(); old(JSONObject().put("t","unpaired")); assertTrue(Link.paired.value) }
+    }
+
+    private class FakeRelay : RelayTransport {
+        val sent = mutableListOf<JSONObject>()
+        var receive: (JSONObject) -> Unit = {}
+        @Volatile var claims = 0
+        @Volatile var unpairs = 0
+        @Volatile var videoFrames = 0
+        var unpairFails = true
+        var fail: (String) -> Unit = {}
+        var videoFail: (String) -> Unit = {}
+        var videoBytes: (ByteArray) -> Unit = {}
+        private inner class Socket : WebSocket {
+            override fun request() = Request.Builder().url("https://localhost").build()
+            override fun queueSize() = 0L
+            override fun send(text: String): Boolean { sent.add(JSONObject(text)); return true }
+            override fun send(bytes: ByteString): Boolean { videoFrames++; return true }
+            override fun close(code: Int, reason: String?) = true
+            override fun cancel() {}
+        }
+        override fun pair(onCode: (String, Int) -> Unit, onDone: (JSONObject) -> Unit, onError: (String) -> Unit): WebSocket { onCode("123456",600); return Socket() }
+        override fun claim(code: String, name: String): JSONObject { claims++; throw java.io.IOException("404") }
+        override fun unpair(): JSONObject { unpairs++; if (unpairFails) throw java.io.IOException("offline"); return JSONObject().put("ok",true) }
+        override fun openVideo(sid: Long,onOpen: () -> Unit,onBytes: (ByteArray) -> Unit,onClosed: (Int,String) -> Unit,onError: (String) -> Unit): WebSocket { videoBytes = onBytes; videoFail = onError; onOpen(); return Socket() }
+        override fun autoReconnectCtl(shouldReconnect: () -> Boolean,onOpen: (WebSocket) -> Unit,onText: (JSONObject) -> Unit,onClosed: (Int,String) -> Unit,onError: (String) -> Unit): () -> Unit { receive = onText; fail = onError; onOpen(Socket()); return {} }
+    }
+}
