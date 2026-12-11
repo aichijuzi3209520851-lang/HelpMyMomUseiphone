@@ -4,7 +4,7 @@ import android.os.Build
 
 /** 运行时配置：服务器地址、证书指纹、设备名。 */
 object Config {
-    /** 默认中转地址。首次启动页可以改成自己的服务器。 */
+    /** 默认中转地址。高级设置受内置证书和公钥固定约束。 */
     const val DEFAULT_HOST = "8.130.152.212"
     const val DEFAULT_PORT = 443
 
@@ -17,7 +17,7 @@ object Config {
     fun deviceName(): String = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
 
     fun wsUrl(host: String, port: Int): String {
-        val scheme = if (port == 80) "ws" else "wss"
+        val scheme = "wss"
         return "$scheme://$host:$port/assist"
     }
 }

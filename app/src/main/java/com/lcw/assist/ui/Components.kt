@@ -188,10 +188,10 @@ fun HSplit(modifier: Modifier = Modifier, color: Color = Ui.Border) {
 @Composable
 fun SectionHeader(
     title: String,
+    modifier: Modifier = Modifier,
     hint: String? = null,
     action: String? = null,
     onAction: (() -> Unit)? = null,
-    modifier: Modifier = Modifier,
 ) {
     Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
@@ -199,7 +199,7 @@ fun SectionHeader(
             if (hint != null) {
                 Text(
                     hint,
-                    fontSize = 12.sp,
+                    fontSize = 14.sp,
                     color = Ui.TextTertiary,
                     modifier = Modifier.padding(top = 2.dp),
                 )
@@ -249,7 +249,7 @@ fun SettingRow(
             if (subtitle != null) {
                 Text(
                     subtitle,
-                    fontSize = 12.sp,
+                    fontSize = 14.sp,
                     color = Ui.TextSecondary,
                     modifier = Modifier.padding(top = 2.dp),
                 )
@@ -274,10 +274,10 @@ enum class Tone { Info, Warn, Danger, Ok }
 @Composable
 fun NoticeBar(
     text: String,
+    modifier: Modifier = Modifier,
     tone: Tone = Tone.Info,
     action: String? = null,
     onAction: (() -> Unit)? = null,
-    modifier: Modifier = Modifier,
 ) {
     val bg = when (tone) {
         Tone.Info -> Ui.Secondary.copy(alpha = 0.08f)
@@ -299,12 +299,12 @@ fun NoticeBar(
             .padding(horizontal = 14.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(text, fontSize = 13.sp, color = fg, lineHeight = 19.sp, modifier = Modifier.weight(1f))
+        Text(text, fontSize = 14.sp, color = fg, lineHeight = 19.sp, modifier = Modifier.weight(1f))
         if (action != null && onAction != null) {
             Spacer(Modifier.width(10.dp))
             Text(
                 action,
-                fontSize = 13.sp,
+                fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
                 color = fg,
                 modifier = Modifier
@@ -322,7 +322,7 @@ fun Bullet(text: String, tint: Color = Ui.Primary, color: Color = Ui.TextPrimary
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 3.dp)) {
         Box(Modifier.size(5.dp).clip(CircleShape).background(tint))
         Spacer(Modifier.width(9.dp))
-        Text(text, fontSize = 13.sp, color = color, lineHeight = 19.sp)
+        Text(text, fontSize = 14.sp, color = color, lineHeight = 19.sp)
     }
 }
 
@@ -334,7 +334,7 @@ fun NumberedStep(no: Int, text: String, modifier: Modifier = Modifier) {
             Modifier.size(22.dp).clip(CircleShape).background(Ui.PrimaryBg),
             contentAlignment = Alignment.Center,
         ) {
-            Text("$no", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Ui.Primary)
+            Text("$no", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Ui.Primary)
         }
         Spacer(Modifier.width(10.dp))
         Text(text, fontSize = 14.sp, color = Ui.TextPrimary, lineHeight = 21.sp)

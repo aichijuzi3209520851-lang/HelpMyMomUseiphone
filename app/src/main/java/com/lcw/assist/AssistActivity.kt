@@ -130,7 +130,7 @@ fun LiveScreen(onEnd: () -> Unit) {
     var advanced by remember { mutableStateOf(false) }
     var full by remember { mutableStateOf(false) }
     var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
-    val activity = LocalContext.current as ComponentActivity
+    val activity = androidx.activity.compose.LocalActivity.current as ComponentActivity
     var visible by remember { mutableStateOf(activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
     DisposableEffect(activity) {
         val observer = LifecycleEventObserver { _, _ -> visible = activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) }
@@ -142,7 +142,8 @@ fun LiveScreen(onEnd: () -> Unit) {
         if (!visible) return@LaunchedEffect
         val bytes = frame
         bitmap = if (bytes == null) null else withContext(Dispatchers.Default) {
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            val start = SystemClock.elapsedRealtime()
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size).also { Link.recordDecode(SystemClock.elapsedRealtime() - start) }
         }
     }
     LaunchedEffect(visible) {

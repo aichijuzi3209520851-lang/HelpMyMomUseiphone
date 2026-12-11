@@ -96,7 +96,7 @@ fun AssistTheme(content: @Composable () -> Unit) {
 
 /** 状态圆点：绿 = 正常，橙 = 需要注意。 */
 @Composable
-fun StatusDot(ok: Boolean, size: Dp = 10.dp, modifier: Modifier = Modifier) {
+fun StatusDot(ok: Boolean, modifier: Modifier = Modifier, size: Dp = 10.dp) {
     Box(
         modifier
             .size(size)
@@ -115,7 +115,7 @@ fun StatusPill(text: String, ok: Boolean, modifier: Modifier = Modifier) {
             .padding(horizontal = 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        StatusDot(ok, 7.dp)
+        StatusDot(ok, size = 7.dp)
         Spacer(Modifier.width(5.dp))
         Text(
             text,

@@ -15,6 +15,7 @@ object Proto {
     const val R_INCOMPATIBLE = "incompatible"
     const val R_PERMISSION = "permission_lost"
     const val R_SERVICE = "service_error"
+    const val R_SYSTEM = "system_stop"
     const val R_RESUME_EXPIRED = "resume_expired"
     const val R_BUSY = "busy"
     const val T = "t"

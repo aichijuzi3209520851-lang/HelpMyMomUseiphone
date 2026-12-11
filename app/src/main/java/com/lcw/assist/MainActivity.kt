@@ -1,10 +1,11 @@
 package com.lcw.assist
 
+import androidx.core.net.toUri
+
 import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -46,6 +47,12 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.material3.Switch
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -125,11 +132,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        Link.setRequestUiVisible(true)
         if (Link.isHelpee && Link.prefs.paired && Link.prefs.receiveEnabled) LinkService.start(this)
         Link.acquire()
     }
 
     override fun onStop() {
+        Link.setRequestUiVisible(false)
         super.onStop()
         Link.release()
     }
@@ -145,27 +154,31 @@ fun Root() {
     var role by remember { mutableStateOf(Link.prefs.role) }
     var showSettings by remember { mutableStateOf(false) }
     val paired by Link.paired.collectAsState()
+    val profileRevision by Link.profileRevision.collectAsState()
+    LaunchedEffect(profileRevision) { role = Link.prefs.role; onboarded = Link.prefs.onboarded }
     val session by Link.session.collectAsState()
-    var tip by remember { mutableStateOf<String?>(null) }
 
     // 配对完成后立刻拉起常驻前台服务：之后对方随时能发起协助，不依赖本页面开着
     LaunchedEffect(role, paired) {
         if (role == "helpee" && paired && Link.prefs.receiveEnabled) LinkService.start(ctx)
     }
-    LaunchedEffect(Unit) { Link.toast.collect { tip = it } }
-    LaunchedEffect(tip) {
-        if (tip != null) {
-            delay(2600)
-            tip = null
-        }
-    }
+    LaunchedEffect(Unit) { Link.toast.collect { android.widget.Toast.makeText(ctx, it, android.widget.Toast.LENGTH_LONG).show() } }
     LaunchedEffect(session) {
-        if (session == Session.LIVE && Link.isController) {
+        if (session == Session.LIVE && Link.isController && (ctx as ComponentActivity).lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
             ctx.startActivity(Intent(ctx, AssistActivity::class.java))
         }
     }
 
-    // 首次启动（或设置里点了「重看新手引导」）先走引导，引导里自带跳过
+    if ((showSettings || !onboarded) && Link.isHelpee && session == Session.REQUESTED) {
+        AlertDialog(onDismissRequest = {}, title = { Text("对方想帮你看屏幕") },
+            text = { Text("同意后还需要完成系统屏幕共享授权。", fontSize = 18.sp) },
+            confirmButton = { TextButton(onClick = {
+                ctx.startActivity(Intent(ctx, CaptureActivity::class.java).setAction(CaptureActivity.ACTION_ACCEPT).putExtra("sid", Link.sid))
+            }) { Text("同意共享屏幕", fontSize = 20.sp) } },
+            dismissButton = { TextButton(onClick = { Link.decline() }) { Text("暂不接受", fontSize = 18.sp) } })
+    }
+
+    // 首次启动先介绍用途，随后按角色配置。
     if (!onboarded) {
         OnboardingScreen {
             Link.prefs.onboarded = true
@@ -174,6 +187,7 @@ fun Root() {
         return
     }
 
+    androidx.activity.compose.BackHandler(showSettings) { showSettings = false }
     if (showSettings) {
         SettingsScreen(
             onBack = { showSettings = false },
@@ -220,16 +234,6 @@ fun Root() {
                 }
             }
         }
-        val t = tip
-        if (t != null) {
-            Box(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 36.dp)
-                    .background(Color(0xEE23201C), RoundedCornerShape(22.dp))
-                    .padding(horizontal = 18.dp, vertical = 10.dp)
-            ) { Text(t, color = Color.White, fontSize = 15.sp) }
-        }
     }
 }
 
@@ -244,7 +248,7 @@ private fun TopBar(title: String, onBack: () -> Unit, onSettings: () -> Unit) {
     ) {
         Box(
             Modifier
-                .size(42.dp)
+                .size(48.dp)
                 .clip(CircleShape)
                 .clickable(onClick = onBack)
                 .semantics { contentDescription = "返回" },
@@ -313,7 +317,7 @@ private fun StepBubble(no: String, text: String) {
         Box(
             Modifier.size(24.dp).clip(CircleShape).background(Ui.Primary),
             contentAlignment = Alignment.Center,
-        ) { Text(no, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+        ) { Text(no, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold) }
         Spacer(Modifier.width(10.dp))
         Text(text, fontSize = 15.sp, color = Ui.TextPrimary)
     }
@@ -388,8 +392,8 @@ private fun RoleScreen(onPick: (String) -> Unit, onSettings: () -> Unit) {
         )
         Spacer(Modifier.height(20.dp))
         Text(
-            "v" + BuildConfig.VERSION_NAME + " · 画面与笔迹只经过自己的服务器",
-            fontSize = 12.sp,
+            "v" + BuildConfig.VERSION_NAME + " · 画面与笔迹经加密连接转发",
+            fontSize = 14.sp,
             color = Ui.TextTertiary,
             modifier = Modifier.fillMaxWidth(),
             textAlign = TextAlign.Center,
@@ -450,15 +454,15 @@ private fun DigitBoxes(
         label = "blink",
     )
     Row(
-        modifier,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         repeat(6) { i ->
             val ch = code.getOrNull(i)
             val active = showCursor && i == code.length && code.length < 6
             Box(
                 Modifier
-                    .size(46.dp, 62.dp)
+                    .weight(1f).heightIn(min = 62.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .background(Color.White)
                     .border(
@@ -471,7 +475,7 @@ private fun DigitBoxes(
                         RoundedCornerShape(14.dp),
                     )
                     .let { m -> if (onTap != null) m.clickable { onTap() } else m }
-                    .semantics { contentDescription = "第${i + 1}位配对码" },
+                    .clearAndSetSemantics {},
                 contentAlignment = Alignment.Center,
             ) {
                 if (ch != null) {
@@ -496,18 +500,25 @@ private fun PairScreen(onSettings: () -> Unit) {
     val ctx = LocalContext.current
     var code by remember { mutableStateOf("") }
     var err by remember { mutableStateOf<String?>(null) }
-    var retry by remember { mutableStateOf(0) }
-    LaunchedEffect(retry) {
+    var retry by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    var remaining by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    DisposableEffect(retry) {
         code = ""
         err = null
-        Link.pair(
-            onCode = { c, _ -> code = c },
+        val cancel = Link.pair(
+            onCode = { c, exp -> code = c; remaining = exp },
             onDone = {},
             onError = { m -> err = m },
         )
+        onDispose { cancel() }
+    }
+    LaunchedEffect(code) {
+        val deadline = android.os.SystemClock.elapsedRealtime() + remaining * 1000L
+        while (code.isNotEmpty() && remaining > 0) { delay(250); remaining = ((deadline - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0) / 1000).toInt() }
+        if (code.isNotEmpty() && remaining == 0) { err = "配对码已过期"; Link.cancelPair() }
     }
     Column(
-        Modifier.fillMaxSize().padding(horizontal = 24.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Spacer(Modifier.height(52.dp))
@@ -518,7 +529,7 @@ private fun PairScreen(onSettings: () -> Unit) {
                 Modifier.padding(horizontal = 22.dp, vertical = 26.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                DigitBoxes(code, Ui.Primary)
+                DigitBoxes(code, Ui.Primary, Modifier.semantics { contentDescription = "配对码 $code" })
             }
         }
         Spacer(Modifier.height(24.dp))
@@ -539,7 +550,7 @@ private fun PairScreen(onSettings: () -> Unit) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 AnimatedDots()
                 Spacer(Modifier.width(10.dp))
-                Text("正在等待对方输入…", fontSize = 16.sp, color = Ui.Primary)
+                Text("等待对方输入 · 剩余 ${remaining / 60}分${remaining % 60}秒", fontSize = 16.sp, color = Ui.Primary)
             }
             Spacer(Modifier.height(14.dp))
             OutlinedButton(
@@ -564,11 +575,13 @@ private fun ClaimScreen(onSettings: () -> Unit) {
     var err by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     val focusReq = remember { FocusRequester() }
+    var cancelClaim by remember { mutableStateOf<(() -> Unit)?>(null) }
+    DisposableEffect(Unit) { onDispose { cancelClaim?.invoke() } }
 
     fun submit() {
         if (busy || code.length != 6) return
         busy = true
-        Link.claim(
+        cancelClaim = Link.claim(
             code,
             onDone = { busy = false },
             onError = { m ->
@@ -609,7 +622,7 @@ private fun ClaimScreen(onSettings: () -> Unit) {
         Spacer(Modifier.height(10.dp))
         Text(
             "数字在对方手机“远程协助”首页显示；输满 6 位会自动配对",
-            fontSize = 13.sp,
+            fontSize = 14.sp,
             color = Ui.TextTertiary,
         )
         if (code.length < 6) {
@@ -686,485 +699,130 @@ private fun PulseMark(live: Boolean) {
 }
 
 @Composable
+private fun currentPerms(): Perms {
+    val ctx = LocalContext.current
+    val activity = androidx.activity.compose.LocalActivity.current as ComponentActivity
+    var value by remember { mutableStateOf(Perms.snapshot(ctx)) }
+    DisposableEffect(ctx) {
+        val lifecycle = activity.lifecycle
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) { value = Perms.snapshot(ctx); Link.sendPerms() } }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(Unit) { while (true) { value = Perms.snapshot(ctx); delay(1000) } }
+    return value
+}
+
+@Composable
+private fun NotificationSetup(perms: Perms) {
+    val ctx = LocalContext.current
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { Link.sendPerms() }
+    if (!perms.notif) {
+        Text("开启通知，协助时可以从通知返回或立即结束。", fontSize = 18.sp, color = Ui.TextPrimary)
+        Button(onClick = {
+            if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+                launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            else openPerm(ctx, "notif")
+        }, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) { Text("开启通知", fontSize = 20.sp) }
+    }
+}
+
+@Composable
 private fun HelpeeHome(onSettings: () -> Unit) {
     val ctx = LocalContext.current
     val connected by Link.connected.collectAsState()
-    val peerOnline by Link.peerOnline.collectAsState()
     val peer by Link.peerName.collectAsState()
     val session by Link.session.collectAsState()
-    var perms by remember { mutableStateOf(Perms.snapshot(ctx)) }
-    var confirmUnpair by remember { mutableStateOf(false) }
-    var helpItem by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            perms = Perms.snapshot(ctx)
-            delay(1000)
+    val receiving by Link.receiveEnabled.collectAsState()
+    val reason by Link.endedReason.collectAsState()
+    val perms = currentPerms()
+    val ready = receiving && connected && perms.service && perms.notif && perms.overlay
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Text("允许 ${peer.ifEmpty { "已配对的家人" }} 帮助我", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Ui.TextPrimary)
+        Text(when (session) {
+            Session.LIVE -> "屏幕正在共享给 $peer"
+            Session.REQUESTED -> "$peer 想帮助你"
+            Session.ACCEPTED -> "请在系统提示中同意共享整个屏幕"
+            Session.PAUSED -> "共享已暂停，解锁后可继续"
+            Session.IDLE -> if (ready) "已准备好接收协助" else "尚未准备好"
+        }, fontSize = 22.sp, color = Ui.TextPrimary)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("接收协助", fontSize = 20.sp, modifier = Modifier.weight(1f))
+            Switch(checked = receiving, onCheckedChange = { Link.setReceiving(it) })
         }
-    }
-    val hasNotifPerm = Build.VERSION.SDK_INT < 33 ||
-        ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) ==
-        PackageManager.PERMISSION_GRANTED
-    val notifLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { perms = Perms.snapshot(ctx) }
-    val live = session == Session.LIVE
-    val checks = listOf(perms.overlay, perms.notif, perms.battery, perms.service)
-    val done = checks.count { it }
-
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Spacer(Modifier.weight(1f))
-            StatusPill(
-                if (connected) "已连接服务器" else "正在连接…",
-                connected,
-            )
+        when (session) {
+            Session.REQUESTED -> {
+                Button(onClick = { ctx.startActivity(Intent(ctx, CaptureActivity::class.java).setAction(CaptureActivity.ACTION_ACCEPT).putExtra("sid", Link.sid)) }, modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp)) { Text("同意共享屏幕", fontSize = 22.sp) }
+                OutlinedButton(onClick = { Link.decline() }, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) { Text("暂不接受", fontSize = 20.sp) }
+            }
+            Session.PAUSED -> Button(onClick = { ctx.startActivity(Intent(ctx, CaptureActivity::class.java).setAction(CaptureActivity.ACTION_RESUME).putExtra("sid", Link.sid)) }, modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp)) { Text("继续共享并重新授权", fontSize = 20.sp) }
+            else -> Unit
         }
-        Card(shape = Ui.CardShape, colors = cardColors(), border = BorderStroke(1.dp, Ui.Border)) {
-            Column(
-                Modifier.fillMaxWidth().padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                PulseMark(live)
-                Spacer(Modifier.height(18.dp))
-                Text(
-                    if (live) "对方正在帮你" else "等待对方发起协助",
-                    fontSize = 26.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Ui.TextPrimary,
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    if (live) "屏幕上彩色的标记是对方画的。想结束就点屏幕右边的 ✕。"
-                    else "什么都不用做。对方联系你时，这里会弹出提示。",
-                    fontSize = 16.sp,
-                    color = Ui.TextSecondary,
-                    textAlign = TextAlign.Center,
-                    lineHeight = 24.sp,
-                )
-                if (peer.isNotEmpty()) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "对方：$peer" + (if (peerOnline) "（在线）" else "（离线）"),
-                        fontSize = 14.sp,
-                        color = if (peerOnline) Ui.Green else Ui.Amber,
-                    )
+        if (session in listOf(Session.LIVE, Session.ACCEPTED, Session.PAUSED)) {
+            Button(onClick = { Link.endSession() }, modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp), colors = ButtonDefaults.buttonColors(containerColor = Ui.Red)) { Text("结束协助", fontSize = 22.sp) }
+        } else if (session == Session.IDLE) {
+            when {
+                !perms.notif -> NotificationSetup(perms)
+                !perms.overlay -> {
+                    Text("开启悬浮窗，才能看到家人画的标记。系统页面名称可能随手机版本变化。", fontSize = 18.sp)
+                    Button(onClick = { openPerm(ctx, "overlay") }, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) { Text("开启悬浮窗", fontSize = 20.sp) }
                 }
-                if (!live) {
-                    Spacer(Modifier.height(18.dp))
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(Ui.Border))
-                    Spacer(Modifier.height(16.dp))
-                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("到时候这样做：", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Ui.TextPrimary)
-                        StepBubble("1", "点提示里的「同意」")
-                        StepBubble("2", "再点弹出框里的「开始」")
-                    }
-                }
+                !receiving -> Text("接收已关闭。需要帮助时打开上面的开关。", fontSize = 18.sp)
+                !perms.service -> Button(onClick = { Link.setReceiving(true) }, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) { Text("重新启动接收", fontSize = 20.sp) }
+                !connected -> Text("尚未连接服务器，请检查本机网络。", fontSize = 18.sp)
+                else -> Text("家人发起协助后，点「同意共享屏幕」，再按系统提示点「开始」。", fontSize = 18.sp)
             }
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            SectionTitle("手机体检", Modifier.weight(1f))
-            ProgressRing(done, checks.size)
-        }
-        PermRow("悬浮窗", "在屏幕上显示对方画的标记", perms.overlay) { helpItem = "overlay" }
-        PermRow("通知", "对方发起协助时弹出提示", perms.notif) {
-            if (!hasNotifPerm) notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            else helpItem = "notif"
-        }
-        PermRow("后台高耗电", "防止系统把协助关掉", perms.battery) { helpItem = "battery" }
-        PermRow("常驻服务", "保持与对方的连接", perms.service) {
-            if (perms.service) LinkService.stop(ctx) else LinkService.start(ctx)
-        }
-        PermRow("无障碍", "以后对方可以直接帮你点屏幕", perms.a11y, tag = "以后用到") { helpItem = "a11y" }
-        Card(
-            shape = Ui.CardShape,
-            colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF6E8)),
-            border = BorderStroke(1.dp, Color(0xFFF2E3C4)),
-        ) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("还要在系统设置里做两件事", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Ui.TextPrimary)
-                if (isMiui()) {
-                    StepBubble("1", "设置 › 应用设置 › 应用管理 › 远程协助 › 打开「自启动」")
-                    StepBubble("2", "同页 › 省电策略 › 选「无限制」")
-                } else {
-                    StepBubble("1", "设置 › 应用与权限 › 权限管理 › 权限 › 自启动 › 打开“远程协助”")
-                    StepBubble("2", "打开多任务界面，下拉本应用的卡片，点右上角的小锁")
-                }
-                Text(
-                    "手机自动锁屏时间建议改成 5 分钟，并且不要设锁屏密码。",
-                    fontSize = 13.sp,
-                    color = Ui.TextSecondary,
-                )
-            }
-        }
-        // 原来这里是「导出日志 / 解除配对」两个平级按钮，占了首屏尾部却没回答
-        // "下一步该干什么"。改成一行可点的设置入口，具体操作收进设置页。
-        com.lcw.assist.ui.AssistCard(padding = 6.dp) {
-            com.lcw.assist.ui.SettingRow(
-                glyph = com.lcw.assist.ui.Glyph.Server,
-                title = "设置",
-                subtitle = "服务器、配对、导出日志、关于",
-                tint = Ui.Secondary,
-                onClick = onSettings,
-            )
-        }
-        Spacer(Modifier.height(8.dp))
-    }
-
-    helpItem?.let { item ->
-        val (why, steps) = permHelp(item)
-        AssistDialog(
-            title = "开启「${Perms.label(item)}」",
-            text = why,
-            confirm = "去设置",
-            onConfirm = { openPerm(ctx, item) },
-            onDismiss = { helpItem = null },
-            extra = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    steps.forEachIndexed { i, s -> StepBubble("${i + 1}", s) }
-                }
-            },
-        )
-    }
-
-    if (confirmUnpair) {
-        AssistDialog(
-            title = "解除配对？",
-            text = "解除后对方无法再发起协助，需要重新输入 6 位数字配对。",
-            confirm = "解除配对",
-            danger = true,
-            onConfirm = { Link.unpair {} },
-            onDismiss = { confirmUnpair = false },
-        )
-    }
-}
-
-@Composable
-private fun PermRow(title: String, desc: String, ok: Boolean, tag: String? = null, onFix: () -> Unit) {
-    Card(
-        Modifier.fillMaxWidth(),
-        shape = Ui.CardShape,
-        colors = cardColors(),
-        border = BorderStroke(1.dp, Ui.Border),
-    ) {
-        Row(
-            Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(title, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Ui.TextPrimary)
-                    if (tag != null) {
-                        Spacer(Modifier.width(8.dp))
-                        Box(
-                            Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(Ui.PrimaryBg)
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                        ) { Text(tag, fontSize = 11.sp, color = Ui.Primary, fontWeight = FontWeight.Bold) }
-                    }
-                }
-                Text(desc, fontSize = 13.sp, color = Ui.TextSecondary, modifier = Modifier.padding(top = 2.dp))
-            }
-            Spacer(Modifier.width(12.dp))
-            if (ok) {
-                StatusPill("已开启", true)
-            } else {
-                Button(
-                    onClick = onFix,
-                    shape = Ui.ChipShape,
-                    colors = ButtonDefaults.buttonColors(containerColor = Ui.Primary),
-                ) { Text("去开启", fontSize = 15.sp) }
-            }
-        }
-    }
-}
-
-// ---------------------------------------------------------------------- 协助端首页
-
-@Composable
-private fun FlowSteps(session: Session) {
-    val current = when (session) {
-        Session.IDLE -> 0
-        Session.REQUESTED -> 1
-        Session.ACCEPTED -> 1
-        Session.LIVE, Session.PAUSED -> 2
-    }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        StepPill("1", "发起", current > 0 || session != Session.IDLE, current == 0 && session != Session.IDLE, Modifier.weight(1f))
-        StepPill("2", "对方同意", current > 1, current == 1, Modifier.weight(1f))
-        StepPill("3", "协助中", current > 2, current == 2, Modifier.weight(1f))
-    }
-}
-
-@Composable
-private fun StepPill(no: String, label: String, done: Boolean, current: Boolean, modifier: Modifier = Modifier) {
-    val bg = when {
-        current -> Ui.Primary
-        done -> Ui.PrimaryBg
-        else -> Color(0xFFF0EBE3)
-    }
-    val fg = when {
-        current -> Color.White
-        done -> Ui.Primary
-        else -> Ui.TextTertiary
-    }
-    Row(
-        modifier
-            .clip(RoundedCornerShape(50))
-            .background(bg)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
-    ) {
-        Text(
-            "$no · $label",
-            fontSize = 13.sp,
-            fontWeight = if (current) FontWeight.Bold else FontWeight.Medium,
-            color = fg,
-        )
+        if (session == Session.IDLE && reason != null) Text(reasonText(reason!!), fontSize = 18.sp, color = Ui.TextSecondary)
+        OutlinedButton(onClick = onSettings, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) { Text("设置与帮助", fontSize = 20.sp) }
     }
 }
 
 @Composable
 private fun ControllerHome(onSettings: () -> Unit) {
+    val ctx = LocalContext.current
     val connected by Link.connected.collectAsState()
     val online by Link.peerOnline.collectAsState()
     val peer by Link.peerName.collectAsState()
     val session by Link.session.collectAsState()
-    val perms by Link.perms.collectAsState()
+    val remote by Link.perms.collectAsState()
+    val protocol by Link.peerProtocol.collectAsState()
     val reason by Link.endedReason.collectAsState()
-    var confirmUnpair by remember { mutableStateOf(false) }
-    val p = perms
-    val peerDone = if (p == null) 0 else listOf(p.overlay, p.notif, p.battery).count { it }
-
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Spacer(Modifier.weight(1f))
-            StatusPill(if (connected) "已连接服务器" else "正在连接…", connected)
-        }
-        Card(shape = Ui.CardShape, colors = cardColors(), border = BorderStroke(1.dp, Ui.Border)) {
-            Column(Modifier.padding(20.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        Modifier.size(48.dp).clip(CircleShape).background(Ui.Primary),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            if (peer.isNotEmpty()) peer.take(1) else "?",
-                            color = Color.White,
-                            fontSize = 21.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            "对方：${peer.ifEmpty { "未命名" }}",
-                            fontSize = 19.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Ui.TextPrimary,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        StatusPill(
-                            when {
-                                !connected -> "连接中"
-                                online -> "在线"
-                                else -> "离线"
-                            },
-                            connected && online,
-                        )
-                    }
-                }
-                Spacer(Modifier.height(16.dp))
-                FlowSteps(session)
-                Spacer(Modifier.height(16.dp))
-                when (session) {
-                    Session.IDLE -> {
-                        Button(
-                            onClick = { Link.request() },
-                            enabled = connected && online,
-                            shape = Ui.ChipShape,
-                            colors = ButtonDefaults.buttonColors(containerColor = Ui.Primary),
-                            modifier = Modifier.fillMaxWidth().height(64.dp),
-                        ) { Text("请求协助", fontSize = 22.sp, fontWeight = FontWeight.Bold) }
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            if (connected && online) "对方会收到提示，点「同意」和「开始」即可"
-                            else "对方不在线时无法发起",
-                            fontSize = 13.sp,
-                            color = Ui.TextTertiary,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    Session.REQUESTED -> Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Ui.Primary)
-                        Spacer(Modifier.width(10.dp))
-                        Text("等待对方同意…（60 秒）", fontSize = 16.sp, modifier = Modifier.weight(1f))
-                        OutlinedButton(onClick = { Link.endSession() }, shape = Ui.ChipShape) { Text("取消") }
-                    }
-                    Session.PAUSED -> { Text("对方共享已暂停，等待解锁后重新授权", fontSize = 18.sp); OutlinedButton(onClick = { Link.endSession() }) { Text("结束协助") } }
-                    Session.ACCEPTED -> Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Ui.Primary)
-                        Spacer(Modifier.width(10.dp))
-                        Text("对方已同意，正在等对方点「开始」…", fontSize = 16.sp)
-                    }
-                    Session.LIVE -> StatusPill("协助中", true)
-                }
-                val r = reason
-                if (r != null && session == Session.IDLE) {
-                    Spacer(Modifier.height(14.dp))
-                    Card(
-                        shape = Ui.ChipShape,
-                        colors = CardDefaults.cardColors(containerColor = Ui.RedBg),
-                    ) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                reasonText(r),
-                                color = Ui.Red,
-                                fontSize = 14.sp,
-                                modifier = Modifier.weight(1f),
-                            )
-                            TextButton(onClick = { Link.dismissEnded() }) { Text("知道了", fontSize = 13.sp) }
-                        }
-                    }
-                }
-            }
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            SectionTitle("对方手机准备度", Modifier.weight(1f))
-            if (p != null) ProgressRing(peerDone, 3)
-        }
-        if (p == null) {
-            Card(shape = Ui.CardShape, colors = cardColors(), border = BorderStroke(1.dp, Ui.Border)) {
-                Text(
-                    "等待对方上报…",
-                    fontSize = 14.sp,
-                    color = Ui.TextTertiary,
-                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                )
-            }
-        } else {
-            PeerPermRow("悬浮窗", p.overlay) { Link.sendPermFix("overlay") }
-            PeerPermRow("通知", p.notif) { Link.sendPermFix("notif") }
-            PeerPermRow("后台高耗电", p.battery) { Link.sendPermFix("battery") }
-            PeerPermRow("无障碍", p.a11y, tag = "以后用到") { Link.sendPermFix("a11y") }
-        }
-        com.lcw.assist.ui.AssistCard(padding = 6.dp) {
-            com.lcw.assist.ui.SettingRow(
-                glyph = com.lcw.assist.ui.Glyph.Server,
-                title = "设置",
-                subtitle = "服务器、配对、导出日志、关于",
-                tint = Ui.Secondary,
-                onClick = onSettings,
-            )
-        }
+    val perms = currentPerms()
+    val p = remote
+    val unavailable = when {
+        !perms.notif -> "请先开启本机通知"
+        !connected -> "本机尚未连接服务器，请检查网络"
+        !online -> "对方离线，请联系对方打开应用"
+        protocol != Proto.VERSION -> "请双方升级至 v1.4 后再协助"
+        p == null || !p.receive || !p.service -> "对方尚未开启接收协助"
+        !p.notif || !p.overlay -> "对方尚未完成通知与悬浮窗设置"
+        else -> null
     }
-
-    if (confirmUnpair) {
-        AssistDialog(
-            title = "解除配对？",
-            text = "解除后需要对方重新打开 App 获取 6 位数字。",
-            confirm = "解除配对",
-            danger = true,
-            onConfirm = { Link.unpair {} },
-            onDismiss = { confirmUnpair = false },
-        )
-    }
-}
-
-@Composable
-private fun PeerPermRow(title: String, ok: Boolean, tag: String? = null, onFix: () -> Unit) {
-    Card(
-        Modifier.fillMaxWidth(),
-        shape = Ui.CardShape,
-        colors = cardColors(),
-        border = BorderStroke(1.dp, Ui.Border),
-    ) {
-        Row(
-            Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                Text(title, fontSize = 16.sp, color = Ui.TextPrimary)
-                if (tag != null) {
-                    Spacer(Modifier.width(8.dp))
-                    Box(
-                        Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(Ui.PrimaryBg)
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    ) { Text(tag, fontSize = 11.sp, color = Ui.Primary, fontWeight = FontWeight.Bold) }
-                }
+    var confirmEnd by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Text("帮助 ${peer.ifEmpty { "已配对的家人" }}", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Ui.TextPrimary)
+        NotificationSetup(perms)
+        when (session) {
+            Session.IDLE -> {
+                Text(unavailable ?: "对方已准备好，可以发起协助", fontSize = 18.sp)
+                Button(onClick = { Link.request() }, enabled = unavailable == null, modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp)) { Text("请求协助", fontSize = 22.sp) }
+                if (reason != null) Text(reasonText(reason!!), fontSize = 18.sp, color = Ui.TextSecondary)
             }
-            if (ok) {
-                StatusPill("已开启", true)
-            } else {
-                Text("未开启", color = Ui.Red, fontSize = 14.sp)
-                Spacer(Modifier.width(10.dp))
-                OutlinedButton(onClick = onFix, shape = Ui.ChipShape) { Text("引导开启", fontSize = 14.sp) }
+            Session.REQUESTED, Session.ACCEPTED -> {
+                Text(if (session == Session.REQUESTED) "等待对方同意，最多 60 秒" else "等待对方完成系统授权，最多 90 秒", fontSize = 20.sp)
+                OutlinedButton(onClick = { Link.endSession() }, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) { Text("取消请求", fontSize = 20.sp) }
+            }
+            Session.LIVE, Session.PAUSED -> {
+                Text(if (session == Session.LIVE) "协助进行中，切换应用后仍会保持连接" else "对方共享已暂停，请先联系对方解锁并继续", fontSize = 20.sp)
+                Button(onClick = { ctx.startActivity(Intent(ctx, AssistActivity::class.java)) }, modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp)) { Text("返回看屏", fontSize = 22.sp) }
+                OutlinedButton(onClick = { confirmEnd = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) { Text("结束协助", fontSize = 20.sp) }
             }
         }
+        OutlinedButton(onClick = onSettings, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) { Text("设置与帮助", fontSize = 20.sp) }
     }
-}
-
-// ---------------------------------------------------------------------- 工具
-
-/** 当前是不是小米系 ROM（HyperOS/MIUI）：红米 K60 / K100 Pro Max 都按它的设置路径给提示。 */
-private fun isMiui(): Boolean {
-    val m = (Build.MANUFACTURER + " " + Build.BRAND).lowercase()
-    return m.contains("xiaomi") || m.contains("redmi")
-}
-
-/** 权限帮助文案：先说为什么，再给当前 ROM 的具体路径。 */
-private fun permHelp(item: String): Pair<String, List<String>> = when (item) {
-    "overlay" -> if (isMiui())
-        "没有悬浮窗权限，画的标记会显示不出来。" to listOf(
-            "设置 › 应用设置 › 应用管理 › 远程协助",
-            "点「其他权限」",
-            "打开「显示悬浮窗」",
-        )
-    else
-        "没有悬浮窗权限，画的标记会显示不出来。" to listOf(
-            "设置 › 应用与权限 › 权限管理",
-            "找到「远程协助」",
-            "打开「悬浮窗」",
-        )
-    "battery" -> if (isMiui())
-        "被省电策略拦截时，协助会中途断开。" to listOf(
-            "设置 › 应用设置 › 应用管理 › 远程协助",
-            "点「省电策略」",
-            "选「无限制」",
-        )
-    else
-        "被后台清理拦截时，协助会中途断开。" to listOf(
-            "设置 › 电池 › 后台耗电管理",
-            "找到「远程协助」",
-            "允许后台高耗电",
-        )
-    "notif" -> "看不到提示，就不知道对方发起了协助。" to listOf(
-        "系统设置 › 应用 › 远程协助 › 通知",
-        "允许通知",
-    )
-    "a11y" -> "开启后（第二期）对方才能直接帮你点屏幕。" to if (isMiui()) listOf(
-        "设置 › 更多设置 › 无障碍",
-        "已下载的应用 › 远程协助",
-        "开启开关",
-    ) else listOf(
-        "设置 › 快捷与辅助 › 无障碍",
-        "已下载的应用 › 远程协助",
-        "开启开关",
-    )
-    else -> "" to emptyList()
+    if (confirmEnd) AssistDialog(title = "结束协助？", text = "双方将停止共享并清除标记。", confirm = "结束协助", danger = true,
+        onConfirm = { Link.endSession(); confirmEnd = false }, onDismiss = { confirmEnd = false })
 }
 
 private fun openPerm(ctx: Context, item: String) {
@@ -1173,7 +831,7 @@ private fun openPerm(ctx: Context, item: String) {
     } catch (e: Exception) {
         try {
             ctx.startActivity(
-                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + ctx.packageName))
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, ("package:" + ctx.packageName).toUri())
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             )
         } catch (e2: Exception) {
@@ -1183,11 +841,19 @@ private fun openPerm(ctx: Context, item: String) {
 }
 
 fun reasonText(r: String): String = when (r) {
-    Proto.R_LOCKED -> "屏幕已锁定，协助已结束"
+    Proto.R_LOCKED -> "屏幕已锁定，共享已暂停"
+    Proto.R_SYSTEM -> "系统已停止共享，可重新授权继续"
     Proto.R_DENIED -> "对方取消了投屏授权"
     Proto.R_ROTATED -> "对方屏幕旋转，协助已中断"
     Proto.R_OFFLINE -> "连接中断，协助已结束"
-    Proto.R_TIMEOUT -> "对方 60 秒内没有响应"
+    Proto.R_TIMEOUT, Proto.R_REQUEST_TIMEOUT -> "对方 60 秒内没有响应"
+    Proto.R_CONSENT_TIMEOUT -> "90 秒内未完成屏幕共享授权"
+    Proto.R_RECOVERY_TIMEOUT -> "连接未能在 30 秒内恢复，协助已结束"
+    Proto.R_RESUME_EXPIRED -> "共享暂停超过 5 分钟，请重新请求"
+    Proto.R_PERMISSION -> "悬浮窗权限已关闭，请修复后重新请求"
+    Proto.R_SERVICE -> "协助服务异常停止，请重新请求"
+    Proto.R_INCOMPATIBLE -> "请双方升级并确认对方已准备好"
+    Proto.R_BUSY -> "对方正在协助中，请稍后重试"
     Proto.R_DECLINED -> "对方现在不方便"
     Proto.R_PEER -> "对方结束了协助"
     Proto.R_ERROR -> "出错了，协助已结束"

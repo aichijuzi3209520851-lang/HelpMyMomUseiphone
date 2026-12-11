@@ -1,11 +1,12 @@
 package com.lcw.assist
 
+import androidx.core.net.toUri
+
 import android.app.KeyguardManager
 import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.SystemClock
@@ -41,6 +42,7 @@ data class Perms(
     val battery: Boolean,
     val service: Boolean,
     val sdk: Int,
+    val receive: Boolean = true,
 ) {
     companion object {
         fun snapshot(ctx: Context): Perms {
@@ -59,6 +61,7 @@ data class Perms(
                 battery = pm.isIgnoringBatteryOptimizations(ctx.packageName),
                 service = LinkService.running,
                 sdk = Build.VERSION.SDK_INT,
+                receive = Link.prefs.receiveEnabled,
             )
         }
 
@@ -66,12 +69,13 @@ data class Perms(
         fun intentFor(ctx: Context, item: String): Intent {
             val pkg = ctx.packageName
             val base = when (item) {
-                "overlay" -> Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$pkg"))
-                "notif" -> Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                "overlay" -> Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, ("package:$pkg").toUri())
+                "notif" -> if (Build.VERSION.SDK_INT >= 26) Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                     .putExtra(Settings.EXTRA_APP_PACKAGE, pkg)
+                else Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, ("package:$pkg").toUri())
                 "a11y" -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                "battery" -> Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$pkg"))
-                else -> Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg"))
+                "battery" -> Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                else -> Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, ("package:$pkg").toUri())
             }
             return base.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
@@ -86,7 +90,7 @@ data class Perms(
     }
 }
 
-data class Meta(val w: Int, val h: Int, val dw: Int, val dh: Int, val rev: Int = 1)
+data class Meta(val w: Int, val h: Int, val dw: Int, val dh: Int, val rev: Int = 1, val frameFloor: Int = 0)
 
 sealed class InkEvent {
     data class Stroke(
@@ -125,12 +129,22 @@ object Link {
 
     lateinit var prefs: Prefs
         private set
-    private var relay: RelayClient? = null
+    private var relay: RelayTransport? = null
     private var stopReconnect: (() -> Unit)? = null
     private var holders = 0
     private var everConnected = false
 
     // 连接代际：旧连接迟到的回调一律忽略
+    private val _reconnectCount = MutableStateFlow(0L)
+    val reconnectCount = _reconnectCount.asStateFlow()
+    private val _txFrames = MutableStateFlow(0L)
+    val txFrames = _txFrames.asStateFlow()
+    private val _droppedFrames = MutableStateFlow(0L)
+    val droppedFrames = _droppedFrames.asStateFlow()
+    private val _decodeMs = MutableStateFlow(0L)
+    val decodeMs = _decodeMs.asStateFlow()
+    fun recordDecode(ms: Long) { _decodeMs.value = ms }
+    private var unpairPending = false
     private var connGen = 0
     private var videoGen = 0
 
@@ -147,8 +161,10 @@ object Link {
     private var lastPerms: Perms? = null
 
     @Volatile private var currentSid = 0L
+    private val _profileRevision = MutableStateFlow(0)
+    val profileRevision = _profileRevision.asStateFlow()
     val sid: Long get() = currentSid
-    private val deadlines = SessionDeadlines { SystemClock.elapsedRealtime() }
+    private var deadlines = SessionDeadlines { SystemClock.elapsedRealtime() }
     val connection get() = _connection.asStateFlow()
     private val _connection = MutableStateFlow(ConnectionState.DISCONNECTED)
     val recovering get() = _recovering.asStateFlow()
@@ -198,10 +214,14 @@ object Link {
     private val _rxFrames = MutableStateFlow(0L)
     val frameAge get() = _frameAge.asStateFlow()
     private val _frameAge = MutableStateFlow(0L)
+    val frameFreshness get() = _frameFreshness.asStateFlow()
+    private val _frameFreshness = MutableStateFlow(0L)
     val rtt get() = _rtt.asStateFlow()
     private val _rtt = MutableStateFlow(0L)
 
     @Volatile private var clockOffset = 0L
+    private var echoWall = 0L
+    private var echoMonotonic = 0L
     private var ageEma = 0.0
     private var govAt = 0L
     private var govBad = 0
@@ -247,8 +267,7 @@ object Link {
         scope.launch {
             while (isActive) {
                 delay(2000)
-                tickAnnotations()
-                deadlines.expired()?.let { endSession(it) }
+                pollDeadlines()
                 LinkService.refresh()
                 if (!_connected.value) continue
                 val now = SystemClock.elapsedRealtime()
@@ -270,6 +289,24 @@ object Link {
                 }
             }
         }
+    }
+
+    internal fun pollDeadlines() {
+        tickAnnotations()
+        deadlines.expired()?.let { endSession(it) }
+    }
+
+    /** 隔离测试使用相同业务入口，禁止依赖正式服务器或实际等待一分钟。 */
+    internal fun useTransport(transport: RelayTransport, clock: () -> Long) {
+        endSession()
+        dropConnection()
+        relay = transport
+        deadlines = SessionDeadlines(clock)
+        _paired.value = prefs.paired
+        _receiveEnabled.value = prefs.receiveEnabled
+        _peerProtocol.value = 1
+        everConnected = false
+        _endedReason.value = null
     }
 
     // ------------------------------------------------------------- 连接持有
@@ -331,6 +368,7 @@ object Link {
     /** 控制通道（重新）建立后，把本端状态同步给对端。 */
     private fun onCtlOpen() {
         val reconnect = everConnected
+        if (reconnect) _reconnectCount.value++
         everConnected = true
         Logx.i("link", "已连接")
         sendState()
@@ -410,6 +448,7 @@ object Link {
                     o.getJSONObject("peer").optString("name"),
                     o.getJSONObject("self").getString("role"),
                 )
+                _receiveEnabled.value = prefs.receiveEnabled
                 _peerName.value = prefs.peerName.orEmpty()
                 _paired.value = true
                 Logx.i("pair", "配对完成")
@@ -423,35 +462,33 @@ object Link {
         return { if (generation == pairGeneration) cancelPair() }
     }
 
-    fun claim(code: String, onDone: () -> Unit, onError: (String) -> Unit) {
-        scope.launch(Dispatchers.IO) {
-            try {
-                val o = relay!!.claim(code, Config.deviceName())
-                prefs.savePairing(
-                    o.getString("token"),
-                    o.getJSONObject("self").getString("id"),
-                    o.getJSONObject("peer").getString("id"),
-                    o.getJSONObject("peer").optString("name"),
-                    o.getJSONObject("self").getString("role"),
-                )
-                _peerName.value = prefs.peerName.orEmpty()
-                _paired.value = true
-                Logx.i("pair", "配对完成")
-                withContext(Dispatchers.Main) {
-                    ensureConnected()
-                    onDone()
-                }
-            } catch (e: Exception) {
-                withContext(Dispatchers.Main) { onError(e.message ?: "网络错误") }
-            }
+    fun claim(code: String, onDone: () -> Unit, onError: (String) -> Unit): () -> Unit {
+        cancelPair()
+        val generation = pairGeneration
+        val job = scope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { relay!!.claim(code, Config.deviceName()) } }
+            if (generation != pairGeneration) return@launch
+            val o = result.getOrElse { onError(it.message ?: "网络错误"); return@launch }
+            prefs.savePairing(o.getString("token"), o.getJSONObject("self").getString("id"),
+                o.getJSONObject("peer").getString("id"), o.getJSONObject("peer").optString("name"),
+                o.getJSONObject("self").getString("role"))
+            _receiveEnabled.value = prefs.receiveEnabled
+            _peerName.value = prefs.peerName.orEmpty()
+            _paired.value = true
+            ensureConnected()
+            onDone()
         }
+        return { if (generation == pairGeneration) { cancelPair(); job.cancel() } }
     }
 
     fun unpair(onDone: () -> Unit) {
+        if (unpairPending) return
+        unpairPending = true
         endSession()
         scope.launch(Dispatchers.IO) {
             val result = runCatching { relay!!.unpair() }
             withContext(Dispatchers.Main) {
+                unpairPending = false
                 if (result.isFailure) { say("解除未完成，可重试：${result.exceptionOrNull()?.message}"); return@withContext }
                 endLocal(Proto.R_PEER)
                 LinkService.stop(App.app)
@@ -467,6 +504,7 @@ object Link {
         endLocal(Proto.R_PEER)
         dropConnection()
         prefs.clearPairing()
+        LinkService.stop(App.app)
         _paired.value = false
         _unpaired.value = true
         say("配对已解除")
@@ -479,7 +517,11 @@ object Link {
             Proto.WELCOME -> {
                 val role = o.optJSONObject("self")?.optString("role")
                 if (role in listOf("helpee", "controller") && role != prefs.role) {
+                    if (_session.value != Session.IDLE) endSession(Proto.R_PEER)
                     prefs.restoreRole(role!!)
+                    _receiveEnabled.value = prefs.receiveEnabled
+                    _profileRevision.value++
+                    if (isController) LinkService.stop(App.app)
                     say("已恢复已配对的身份")
                 }
                 val peer = o.optJSONObject("peer")
@@ -510,14 +552,18 @@ object Link {
                 endLocal(o.optString("reason", Proto.R_DECLINED))
             }
             Proto.READY -> if (isController) onReady(o.optLong("sid"))
-            Proto.END, Proto.ENDED -> if (same(o)) {
+            Proto.END -> if (same(o)) endLocal(o.optString("reason", Proto.R_PEER))
+            Proto.ENDED -> if (same(o)) {
                 val reason = o.optString("reason", Proto.R_PEER)
-                if (reason == Proto.R_LOCKED) pauseLocal() else endLocal(reason)
+                if (reason == Proto.R_LOCKED || reason == Proto.R_SYSTEM) pauseLocal() else endLocal(reason)
             }
             Proto.STATE_SYNC -> onState(o)
             Proto.META -> if (isController && same(o)) {
-                if (o.optInt("rev", 1) != _meta.value?.rev) { applyInk(InkEvent.Clear); _frames.value = null }
-                _meta.value = Meta(o.optInt("w"), o.optInt("h"), o.optInt("dw"), o.optInt("dh"), o.optInt("rev", 1))
+                val m = Meta(o.optInt("w"), o.optInt("h"), o.optInt("dw"), o.optInt("dh"), o.optInt("rev"), o.optInt("frameFloor"))
+                if (m.w > 0 && m.h > 0 && m.dw > 0 && m.dh > 0 && m.rev > 0 && m.rev >= (_meta.value?.rev ?: 0)) {
+                    if (m.rev != _meta.value?.rev) { applyInk(InkEvent.Clear); _frames.value = null }
+                    _meta.value = m
+                }
             }
             Proto.INK -> if (isHelpee && same(o) && _session.value == Session.LIVE && !_recovering.value && o.optInt("rev") == _meta.value?.rev) emitStroke(o)
             Proto.INK_CLEAR -> if (isHelpee && same(o)) applyInk(InkEvent.Clear)
@@ -538,9 +584,8 @@ object Link {
             )
             Proto.ECHO_BACK -> if (isController) {
                 val t0 = o.optLong("ts")
-                val now = System.currentTimeMillis()
-                val r = now - t0
-                if (r in 0..10_000) {
+                val r = SystemClock.elapsedRealtime() - echoMonotonic
+                if (t0 == echoWall && r in 0..10_000) {
                     _rtt.value = r
                     clockOffset = o.optLong("hs") - (t0 + r / 2)
                 }
@@ -592,7 +637,10 @@ object Link {
             if (o.optString("stage") == "PAUSED") pauseLocal()
             else if (o.optString("stage") != "LIVE") endSession(Proto.R_PEER)
         }
-        if (_recovering.value && _session.value == Session.LIVE) retryVideo()
+        if (_recovering.value) {
+            if (_session.value == Session.LIVE) retryVideo()
+            else if (_session.value != Session.PAUSED) recovered()
+        }
     }
 
     private fun startRecovery() {
@@ -604,7 +652,11 @@ object Link {
 
     private fun recovered() {
         if (!_connected.value || !_peerOnline.value) return
-        if (_recovering.value) { applyInk(InkEvent.Clear); sendClear(); sendPersist(prefs.inkPersist); sendMeta() }
+        if (_recovering.value) {
+            applyInk(InkEvent.Clear)
+            if (isController) { sendClear(); sendPersist(prefs.inkPersist); sendS(Proto.obj(Proto.QUALITY).put("tier", _quality.value)) }
+            else sendMeta()
+        }
         deadlines.recovered()
         _recovering.value = false
         videoRetry?.cancel(); videoRetry = null
@@ -627,7 +679,7 @@ object Link {
 
     private fun readPerms(o: JSONObject) = Perms(
         o.optBoolean("overlay"), o.optBoolean("notif"), o.optBoolean("a11y"),
-        o.optBoolean("battery"), o.optBoolean("service"), o.optInt("sdk"),
+        o.optBoolean("battery"), o.optBoolean("service"), o.optInt("sdk"), o.optBoolean("receive"),
     )
 
     private fun emitStroke(o: JSONObject) {
@@ -654,6 +706,9 @@ object Link {
             say("对方不在线")
             return
         }
+        val ready = _perms.value
+        if (!Perms.snapshot(App.app).notif) { say("请开启通知，用于后台结束和返回协助"); return }
+        if (ready == null || !ready.overlay || !ready.notif || !ready.service || !ready.receive) { say("对方尚未准备好，请联系对方打开接收协助并完成权限设置"); return }
         if (_peerProtocol.value != Proto.VERSION) { say("请双方升级至 v1.4 后再协助"); return }
         LinkService.startSession(App.app) { success ->
             if (success) beginRequest() else say("持续通知服务启动失败，请检查通知和后台设置后重试")
@@ -668,6 +723,7 @@ object Link {
         _session.value = Session.REQUESTED
         sendS(Proto.obj(Proto.REQ))
         deadlines.request(currentSid)
+        LinkService.refresh()
     }
 
     fun endSession(reason: String = Proto.R_USER) {
@@ -685,12 +741,14 @@ object Link {
 
     fun reset(onDone: () -> Unit) {
         val clear = { endSession(); LinkService.stop(App.app); dropConnection(); cancelPair(); prefs.clearAll();
-            _paired.value = false; _peerName.value = ""; _receiveEnabled.value = false; onDone() }
+            _paired.value = false; _peerName.value = ""; _receiveEnabled.value = false; _profileRevision.value++; onDone() }
         if (prefs.paired) unpair(clear) else clear()
     }
 
     fun sendEcho() {
-        send(Proto.obj(Proto.ECHO).put("ts", System.currentTimeMillis()))
+        echoWall = System.currentTimeMillis()
+        echoMonotonic = SystemClock.elapsedRealtime()
+        send(Proto.obj(Proto.ECHO).put("ts", echoWall))
     }
 
     fun newStroke(): Long = nextStroke.getAndIncrement()
@@ -751,6 +809,7 @@ object Link {
             if (_session.value != Session.LIVE) {
                 deadlines.live()
                 _session.value = Session.LIVE
+                LinkService.refresh()
                 openVideoReceiver()
             }
         } else if (sid > 0 && sid != currentSid) {
@@ -760,7 +819,7 @@ object Link {
 
     private fun openVideoReceiver() {
         closeVideo()
-        _frames.value = null
+        if (!_recovering.value) _frames.value = null
         lastFrameAt = 0L
         liveAt = SystemClock.elapsedRealtime()
         sendEcho()
@@ -783,16 +842,21 @@ object Link {
 
     /** 帧格式：12 字节头（4 字节帧号 + 8 字节采集时刻毫秒，均为大端） + JPEG。 */
     private fun onFrameBytes(b: ByteArray) {
-        if (b.size <= 12) return
+        if (b.size <= 14 || b[12] != 0xFF.toByte() || b[13] != 0xD8.toByte()) return
+        val m = _meta.value ?: return
+        var no = 0
+        for (i in 0..3) no = (no shl 8) or (b[i].toInt() and 0xFF)
+        // 控制与视频分通道：尺寸变更前已排队的帧不能落入新内容区域。
+        if (no.toUInt() < m.frameFloor.toUInt()) return
         var ts = 0L
         for (i in 4..11) ts = (ts shl 8) or (b[i].toLong() and 0xFF)
         val age = (System.currentTimeMillis() + clockOffset - ts).coerceAtLeast(0L)
-        _frameAge.value = age
+        _frameFreshness.value = age
         _rxFrames.value = _rxFrames.value + 1
         lastFrameAt = SystemClock.elapsedRealtime()
         recovered()
         _frames.value = b.copyOfRange(12, b.size)
-        if (ts != lastCaptureTs) { lastCaptureTs = ts; govern(age) }
+        if (ts != lastCaptureTs) { lastCaptureTs = ts; _frameAge.value = age; govern(age) }
     }
 
     /** 按画面延迟自动升降档：连续 4 秒超过 450ms 降一档，连续 10 秒低于 160ms 升一档。 */
@@ -800,7 +864,7 @@ object Link {
     private fun govern(age: Long) {
         ageEma = if (ageEma == 0.0) age.toDouble() else ageEma * 0.8 + age * 0.2
         if (!_qualityAuto.value) return
-        val now = System.currentTimeMillis()
+        val now = SystemClock.elapsedRealtime()
         if (now - govAt < 2000) return
         govAt = now
         if (ageEma > 450) {
@@ -828,7 +892,7 @@ object Link {
             send(Proto.obj(Proto.DECLINE).put("sid", sid).put("reason", Proto.R_BUSY))
             return
         }
-        if (!prefs.receiveEnabled || _peerProtocol.value != Proto.VERSION) {
+        if (!prefs.receiveEnabled || !Perms.snapshot(App.app).let { it.overlay && it.notif && it.service } || _peerProtocol.value != Proto.VERSION) {
             send(Proto.obj(Proto.DECLINE).put("sid", sid).put("reason", Proto.R_INCOMPATIBLE))
             return
         }
@@ -842,7 +906,7 @@ object Link {
                 currentSid = sid
                 _session.value = Session.REQUESTED
                 deadlines.request(sid)
-                LinkService.notifyRequest()
+                if (!requestUiVisible) LinkService.notifyRequest()
             }
             Session.PAUSED -> Unit
             Session.REQUESTED -> Unit
@@ -863,6 +927,15 @@ object Link {
         startAcceptTimeout()
     }
 
+    private var requestUiVisible = false
+
+    fun setRequestUiVisible(visible: Boolean) {
+        requestUiVisible = visible
+        if (isHelpee && _session.value == Session.REQUESTED) {
+            if (visible) LinkService.cancelRequest() else LinkService.notifyRequest()
+        }
+    }
+
     fun decline() {
         if (_session.value != Session.REQUESTED) return
         sendS(Proto.obj(Proto.DECLINE))
@@ -872,6 +945,7 @@ object Link {
     /** 同意后 90 秒内没有完成投屏授权就取消，避免授权窗一直挂着。 */
     private fun startAcceptTimeout() {
         deadlines.consent(currentSid)
+        LinkService.refresh()
     }
 
     /** 锁屏/旋转中断后点"继续"：回到刚才的会话号，等待重新授权。 */
@@ -894,10 +968,11 @@ object Link {
     fun captureStarted(m: Meta) {
         if (_session.value != Session.ACCEPTED || !deadlines.acceptsConsent(currentSid)) return
         deadlines.live()
-        lastMeta = m
-        _meta.value = m
+        lastMeta = m.copy(frameFloor = frameCounter.get().toInt())
+        _meta.value = lastMeta
         acceptJob?.cancel()
         _session.value = Session.LIVE
+        LinkService.refresh()
         lastBeaconAt = SystemClock.elapsedRealtime()
         sendS(Proto.obj(Proto.READY))
         sendMeta()
@@ -906,19 +981,19 @@ object Link {
 
     fun updateMeta(m: Meta) {
         if (lastMeta?.rev != m.rev) applyInk(InkEvent.Clear)
-        lastMeta = m
-        _meta.value = m
+        lastMeta = m.copy(frameFloor = frameCounter.get().toInt())
+        _meta.value = lastMeta
         sendMeta()
     }
 
     fun sendMeta() {
         val m = lastMeta ?: return
-        sendS(Proto.obj(Proto.META).put("w", m.w).put("h", m.h).put("dw", m.dw).put("dh", m.dh).put("rev", m.rev))
+        sendS(Proto.obj(Proto.META).put("w", m.w).put("h", m.h).put("dw", m.dw).put("dh", m.dh).put("rev", m.rev).put("frameFloor", m.frameFloor))
     }
 
     fun captureEnded(reason: String) {
         if (_session.value == Session.IDLE) return
-        if (reason == Proto.R_LOCKED) {
+        if (reason == Proto.R_LOCKED || reason == Proto.R_SYSTEM) {
             pauseLocal()
             sendS(Proto.obj(Proto.ENDED).put("reason", reason))
             LinkService.notifyInterrupted()
@@ -932,6 +1007,7 @@ object Link {
         _frames.value = null
         applyInk(InkEvent.Clear)
         _session.value = Session.PAUSED
+        LinkService.refresh()
         _recovering.value = false
         videoRetry?.cancel(); videoRetry = null
     }
@@ -943,7 +1019,7 @@ object Link {
         lastPerms = p
         send(
             Proto.obj(Proto.PERMS).put("overlay", p.overlay).put("notif", p.notif)
-                .put("a11y", p.a11y).put("battery", p.battery).put("service", p.service).put("sdk", p.sdk)
+                .put("receive", p.receive).put("battery", p.battery).put("service", p.service).put("sdk", p.sdk)
         )
     }
 
@@ -967,7 +1043,7 @@ object Link {
     /** 发送一帧；发送队列积压超过 600KB 时丢弃这一帧（弱网时宁可少发也不堆积）。 */
     fun sendFrame(jpeg: ByteArray, capturedAt: Long = System.currentTimeMillis()): Boolean {
         val ws = video ?: return false
-        if (ws.queueSize() > 600_000L) return false
+        if (ws.queueSize() > 600_000L) { _droppedFrames.value++; return false }
         val no = frameCounter.getAndIncrement()
         val ts = capturedAt
         val out = ByteArray(jpeg.size + 12)
@@ -975,7 +1051,9 @@ object Link {
         out[2] = (no ushr 8).toByte(); out[3] = no.toByte()
         for (i in 0..7) out[4 + i] = (ts ushr (56 - 8 * i)).toByte()
         System.arraycopy(jpeg, 0, out, 12, jpeg.size)
-        return ws.send(out.toByteString(0, out.size))
+        val sent = ws.send(out.toByteString(0, out.size))
+        if (sent) _txFrames.value++ else _droppedFrames.value++
+        return sent
     }
 
     // ------------------------------------------------------------- 公共
@@ -994,6 +1072,8 @@ object Link {
         closeVideo()
         _frames.value = null; _meta.value = null; lastMeta = null
         _rxFrames.value = 0; _frameAge.value = 0; _rtt.value = 0
+        _frameFreshness.value = 0
+        _txFrames.value = 0; _droppedFrames.value = 0; _decodeMs.value = 0; _reconnectCount.value = 0
         ageEma = 0.0; govAt = 0; govBad = 0; govGood = 0; lastCaptureTs = 0
         nextStroke.set(1); frameCounter.set(1)
         annotationState.clear(resetIds = true)

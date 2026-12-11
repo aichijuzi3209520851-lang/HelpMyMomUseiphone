@@ -42,7 +42,7 @@ import javax.net.ssl.X509TrustManager
  *
  * TLS：只信任应用内置的那张证书，并且固定它的公钥指纹。
  */
-class RelayClient(private val prefs: Prefs) {
+internal class RelayClient(private val prefs: Prefs) : RelayTransport {
 
     private val main = Handler(Looper.getMainLooper())
     private fun dispatch(block: () -> Unit) { main.post(block) }
@@ -98,11 +98,11 @@ class RelayClient(private val prefs: Prefs) {
     }
 
     /** 协助端：凭 6 位配对码领取双方令牌。 */
-    fun claim(code: String, name: String): JSONObject =
+    override fun claim(code: String, name: String): JSONObject =
         post("/pair/claim", JSONObject().put("code", code).put("name", name))
 
     /** 任一端：解除配对，双方令牌立即失效。 */
-    fun unpair(): JSONObject = post("/unpair", JSONObject(), prefs.token)
+    override fun unpair(): JSONObject = post("/unpair", JSONObject(), prefs.token)
 
     // ------------------------------------------------------------------ WebSocket
 
@@ -144,7 +144,7 @@ class RelayClient(private val prefs: Prefs) {
     }
 
     /** 被协助端：连接 /pair，先收到 pair_code，被领取后收到 pair_done。 */
-    fun pair(onCode: (String, Int) -> Unit, onDone: (JSONObject) -> Unit, onError: (String) -> Unit): WebSocket {
+    override fun pair(onCode: (String, Int) -> Unit, onDone: (JSONObject) -> Unit, onError: (String) -> Unit): WebSocket {
         var done = false
         return openWs(
             path = "/pair",
@@ -164,7 +164,7 @@ class RelayClient(private val prefs: Prefs) {
     }
 
     /** 视频通道（二进制）。 */
-    fun openVideo(
+    override fun openVideo(
         sid: Long,
         onOpen: () -> Unit,
         onBytes: (ByteArray) -> Unit,
@@ -184,7 +184,7 @@ class RelayClient(private val prefs: Prefs) {
      * 返回一个"停止重连"的函数。
      * 4001（令牌失效）/ 4002（被同设备新连接顶替）/ 4003（已解除配对）不再重连。
      */
-    fun autoReconnectCtl(
+    override fun autoReconnectCtl(
         shouldReconnect: () -> Boolean,
         onOpen: (WebSocket) -> Unit,
         onText: (JSONObject) -> Unit,

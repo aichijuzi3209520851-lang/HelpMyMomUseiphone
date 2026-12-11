@@ -15,8 +15,11 @@ import java.util.Locale
 object Logx {
     private const val FILE = "assist.log"
     private const val MAX = 400
-    private val fmt = SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.getDefault())
-    private val lock = Any()
+    private val fmt = SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.ROOT)
+    private val writer = java.util.concurrent.ThreadPoolExecutor(1, 1, 0, java.util.concurrent.TimeUnit.MILLISECONDS,
+        java.util.concurrent.ArrayBlockingQueue(256), { task -> Thread(task, "assist-log").apply { isDaemon = true } },
+        java.util.concurrent.ThreadPoolExecutor.DiscardOldestPolicy())
+    private var cachedLines: java.util.ArrayDeque<String>? = null
 
     fun i(tag: String, msg: String) {
         Log.i("Assist", "[$tag] $msg")
@@ -29,12 +32,12 @@ object Logx {
     }
 
     private fun append(level: String, tag: String, msg: String) {
-        synchronized(lock) {
+        writer.execute {
             try {
                 val f = File(App.app.filesDir, FILE)
-                val lines = if (f.exists()) f.readLines().toMutableList() else mutableListOf()
-                lines += "${fmt.format(Date())} $level $tag $msg"
-                while (lines.size > MAX) lines.removeAt(0)
+                val lines = cachedLines ?: java.util.ArrayDeque(if (f.exists()) f.readLines().takeLast(MAX) else emptyList()).also { cachedLines = it }
+                lines.addLast("${fmt.format(Date())} $level $tag $msg".take(2048))
+                while (lines.size > MAX) lines.removeFirst()
                 f.writeText(lines.joinToString("\n"))
             } catch (e: Exception) {
                 // 日志失败不影响主流程
@@ -49,12 +52,16 @@ object Logx {
     }
 
     fun share(context: Context) {
-        val text = read()
+        writer.execute {
+        val text = diagnostics(context) + "\n" + read()
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_SUBJECT, "远程协助日志")
             putExtra(Intent.EXTRA_TEXT, text)
         }
-        context.startActivity(Intent.createChooser(intent, "导出日志").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            context.startActivity(Intent.createChooser(intent, "导出日志").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+        }
     }
 }

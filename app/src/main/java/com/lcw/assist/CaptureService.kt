@@ -1,5 +1,7 @@
 package com.lcw.assist
 
+import androidx.core.net.toUri
+
 import android.app.KeyguardManager
 import android.app.PendingIntent
 import android.app.Service
@@ -7,6 +9,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.scale
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -106,7 +110,7 @@ class CaptureService : Service() {
     override fun onCreate() {
         super.onCreate()
         Link.setup(this)
-        instance = this
+        instance = java.lang.ref.WeakReference(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -121,7 +125,7 @@ class CaptureService : Service() {
             return START_NOT_STICKY
         }
         val code = intent?.getIntExtra(EXTRA_CODE, 0) ?: 0
-        val data = intent?.getParcelableExtra<Intent>(EXTRA_DATA)
+        val data = intent?.let { androidx.core.content.IntentCompat.getParcelableExtra(it, EXTRA_DATA, Intent::class.java) }
         if (code == 0 || data == null) {
             stopSelf()
             return START_NOT_STICKY
@@ -133,7 +137,7 @@ class CaptureService : Service() {
 
     override fun onDestroy() {
         stopCapture(Proto.R_USER)
-        instance = null
+        instance.clear()
         super.onDestroy()
     }
 
@@ -158,7 +162,7 @@ class CaptureService : Service() {
         )
         val end = PendingIntent.getBroadcast(
             this, 22, Intent(this, ActionReceiver::class.java).setAction(LinkService.ACT_END)
-                .setData(android.net.Uri.parse("assist://capture/end/${Link.sid}"))
+                .setData(("assist://capture/end/${Link.sid}").toUri())
                 .putExtra("sid", Link.sid), pi
         )
         val n = NotificationCompat.Builder(this, App.CH_STATUS)
@@ -197,7 +201,7 @@ class CaptureService : Service() {
             override fun onStop() {
                 val gone = screenGone()
                 Logx.i("capture", "投屏被系统停止 screenGone=$gone")
-                stopCapture(if (gone) Proto.R_LOCKED else Proto.R_USER)
+                stopCapture(if (gone) Proto.R_LOCKED else Proto.R_SYSTEM)
             }
         }
         callback = cb
@@ -250,12 +254,15 @@ class CaptureService : Service() {
     // ------------------------------------------------------------------ 抓屏
 
     private fun createDisplay(dw: Int, dh: Int): Boolean {
+        if (stopping) return false
         val mp = projection ?: return false
         val (w, h) = scaled(dw, dh, CAPTURE_LONG_EDGE)
         if (curW == w && curH == h && display != null) return true
+        var pendingReader: ImageReader? = null
         return try {
             val oldReader = reader
             val r = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
+            pendingReader = r
             r.setOnImageAvailableListener({ ir -> onImage(ir) }, worker)
             if (display == null) {
                 display = mp.createVirtualDisplay(
@@ -268,6 +275,7 @@ class CaptureService : Service() {
                 display?.surface = r.surface
             }
             reader = r
+            pendingReader = null
             oldReader?.setOnImageAvailableListener(null, null)
             oldReader?.close()
             cachedJpeg = null
@@ -279,6 +287,7 @@ class CaptureService : Service() {
             main.post { if (!stopping) { Link.updateMeta(Meta(w, h, dw, dh, version)); overlay?.show(Link.annotations.value) } }
             true
         } catch (e: Exception) {
+            pendingReader?.close()
             Logx.e("capture", "创建虚拟显示失败", e)
             releaseDisplay()
             false
@@ -329,11 +338,11 @@ class CaptureService : Service() {
                 skipped++
                 return
             }
-            val t0 = System.currentTimeMillis()
+            val t0 = SystemClock.elapsedRealtime()
             var bmp = bitmap
             if (bmp == null || bmp.width != w || bmp.height != h) {
                 bmp?.recycle()
-                bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                bmp = createBitmap(w, h)
                 bitmap = bmp
             }
             if (rowStride == rowBytes) {
@@ -356,7 +365,7 @@ class CaptureService : Service() {
             val jpeg = if (k > 1.05f) {
                 val ow = max(2, ((w / k).roundToInt() / 2) * 2)
                 val oh = max(2, ((h / k).roundToInt() / 2) * 2)
-                val small = Bitmap.createScaledBitmap(bmp, ow, oh, true)
+                val small = bmp.scale(ow, oh)
                 try {
                     compress(small)
                 } finally {
@@ -365,7 +374,7 @@ class CaptureService : Service() {
             } else {
                 compress(bmp)
             }
-            encMs += System.currentTimeMillis() - t0
+            encMs += SystemClock.elapsedRealtime() - t0
             encN++
             lastHash = hash
             lastJpegAt = now
@@ -477,7 +486,7 @@ class CaptureService : Service() {
         overlay = v
 
         // 结束按钮：贴在右边缘、略高于中线，尽量不挡内容
-        val size = (40 * resources.displayMetrics.density).toInt()
+        val size = (48 * resources.displayMetrics.density).toInt()
         val btn = TextView(this).apply {
             text = "✕"
             textSize = 18f
@@ -538,9 +547,9 @@ class CaptureService : Service() {
     }
 
     companion object {
-        private var instance: CaptureService? = null
-        val active: Boolean get() = instance?.let { it.projection != null && !it.stopping } == true
-        fun stopNow(reason: String) { instance?.stopCapture(reason) }
+        private var instance = java.lang.ref.WeakReference<CaptureService>(null)
+        val active: Boolean get() = instance.get()?.let { it.projection != null && !it.stopping } == true
+        fun stopNow(reason: String) { instance.get()?.stopCapture(reason) }
 
         const val ACT_STOP = "com.lcw.assist.action.STOP_CAPTURE"
         private const val EXTRA_CODE = "code"

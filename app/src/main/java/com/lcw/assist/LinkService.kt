@@ -1,5 +1,7 @@
 package com.lcw.assist
 
+import androidx.core.net.toUri
+
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -34,6 +36,7 @@ class LinkService : Service() {
         if (Link.isHelpee && (!Link.prefs.paired || !Link.prefs.receiveEnabled)) {
             stopSelf(); return START_NOT_STICKY
         }
+        if (Link.isController && intent?.action != ACT_SESSION && Link.session.value == Session.IDLE) { stopSelf(); return START_NOT_STICKY }
         val n = statusNotification()
         try {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -55,8 +58,9 @@ class LinkService : Service() {
 
     override fun onDestroy() {
         running = false
-        instance = null
         finishStart(false)
+        cancelRequest()
+        instance = null
         if (Link.isController && Link.session.value != Session.IDLE) Link.endSession(Proto.R_SERVICE)
         if (held) {
             held = false
@@ -75,7 +79,7 @@ class LinkService : Service() {
         )
         val stop = if (Link.isController) PendingIntent.getBroadcast(
             this, 16, Intent(this, ActionReceiver::class.java).setAction(ACT_END)
-                .setData(android.net.Uri.parse("assist://end/${Link.sid}"))
+                .setData(("assist://end/${Link.sid}").toUri())
                 .putExtra("sid", Link.sid), PI
         ) else PendingIntent.getService(this, 16, Intent(this, LinkService::class.java).setAction(ACT_STOP), PI)
         return NotificationCompat.Builder(this, App.CH_STATUS)
@@ -90,12 +94,15 @@ class LinkService : Service() {
             })
             .setOngoing(true)
             .setSilent(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setContentIntent(open)
+            .apply { if (Link.isController) addAction(0, if (Link.session.value == Session.LIVE) "返回看屏" else "返回协助", open) }
             .addAction(0, if (Link.isController) "结束协助" else "停止接收协助", stop)
             .build()
     }
 
     companion object {
+        private const val ACT_SESSION = "com.lcw.assist.action.SESSION"
         const val ACT_DECLINE = "com.lcw.assist.action.DECLINE"
         const val ACT_END = "com.lcw.assist.action.END"
         const val ACT_STOP = "com.lcw.assist.action.STOP"
@@ -123,7 +130,8 @@ class LinkService : Service() {
             if (running) { done(true); return }
             if (starts.isNotEmpty()) return
             starts.add(done)
-            if (!start(ctx)) finishStart(false)
+            val started = runCatching { ContextCompat.startForegroundService(ctx, Intent(ctx, LinkService::class.java).setAction(ACT_SESSION)) }.isSuccess
+            if (!started) finishStart(false)
             handler.postDelayed({ if (!running) finishStart(false) }, 5000)
         }
 
@@ -156,14 +164,14 @@ class LinkService : Service() {
                 s, 11,
                 Intent(s, CaptureActivity::class.java)
                     .setAction(CaptureActivity.ACTION_ACCEPT)
-                    .setData(android.net.Uri.parse("assist://accept/${Link.sid}"))
+                    .setData(("assist://accept/${Link.sid}").toUri())
                     .putExtra("sid", Link.sid)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 PI,
             )
             val decline = PendingIntent.getBroadcast(
                 s, 12, Intent(s, ActionReceiver::class.java).setAction(ACT_DECLINE)
-                    .setData(android.net.Uri.parse("assist://decline/${Link.sid}"))
+                    .setData(("assist://decline/${Link.sid}").toUri())
                     .putExtra("sid", Link.sid), PI
             )
             val n = NotificationCompat.Builder(s, App.CH_LINK)
@@ -190,7 +198,7 @@ class LinkService : Service() {
                 s, 13,
                 Intent(s, CaptureActivity::class.java)
                     .setAction(CaptureActivity.ACTION_RESUME)
-                    .setData(android.net.Uri.parse("assist://resume/${Link.sid}"))
+                    .setData(("assist://resume/${Link.sid}").toUri())
                     .putExtra("sid", Link.sid)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 PI,

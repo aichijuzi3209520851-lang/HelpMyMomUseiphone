@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -94,10 +95,14 @@ fun SettingsScreen(onBack: () -> Unit, onReplayGuide: () -> Unit) {
         ) {
             ConnectionCard(connected)
 
-            SectionHeader("服务器", hint = "两侧必须填同一个地址，否则配不上对")
-            ServerEditor()
-
-            SectionHeader("角色与配对")
+            SectionHeader("日常设置")
+            if (Link.isHelpee && paired) {
+                val receiving by Link.receiveEnabled.collectAsState()
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("接收协助", fontSize = 20.sp, modifier = Modifier.weight(1f))
+                    androidx.compose.material3.Switch(receiving, { Link.setReceiving(it) })
+                }
+            }
             AssistCard(padding = 6.dp) {
                 SettingRow(
                     glyph = Glyph.Help,
@@ -109,7 +114,7 @@ fun SettingsScreen(onBack: () -> Unit, onReplayGuide: () -> Unit) {
                     },
                     tint = Ui.Secondary,
                 ) {
-                    Text("回首页可改", fontSize = 12.sp, color = Ui.TextTertiary)
+                    Text(if (paired) "解除配对后可改" else "返回首页选择", fontSize = 14.sp, color = Ui.TextTertiary)
                 }
                 if (paired) {
                     HSplit(Modifier.padding(horizontal = 10.dp))
@@ -128,7 +133,7 @@ fun SettingsScreen(onBack: () -> Unit, onReplayGuide: () -> Unit) {
                 SettingRow(
                     glyph = Glyph.Shield,
                     title = "重看新手引导",
-                    subtitle = "四页图解，讲清楚它是怎么工作的",
+                    subtitle = "了解用途与首次设置步骤",
                     tint = Ui.Primary,
                     onClick = onReplayGuide,
                 )
@@ -142,6 +147,13 @@ fun SettingsScreen(onBack: () -> Unit, onReplayGuide: () -> Unit) {
                 )
             }
 
+            SectionHeader("后台运行建议")
+            AssistCard {
+                Text("省电、自启动及后台限制因手机系统而异。应用只能检查电池优化，不能确认厂商自启动开关是否已开启。", fontSize = 18.sp)
+                OutlinedButton(onClick = { ctx.startActivity(Perms.intentFor(ctx, "battery")) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("查看电池优化", fontSize = 18.sp) }
+                Text("小米／HyperOS：在应用详情中查找自启动和省电策略；找不到时，请在系统设置搜索本应用。具体名称以本机为准。", fontSize = 14.sp)
+                OutlinedButton(onClick = { ctx.startActivity(Perms.intentFor(ctx, "details")) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("打开应用详情", fontSize = 18.sp) }
+            }
             SectionHeader("诊断数据")
             AssistCard(padding = 6.dp) {
                 SettingRow(
@@ -161,6 +173,9 @@ fun SettingsScreen(onBack: () -> Unit, onReplayGuide: () -> Unit) {
                 )
             }
 
+            SectionHeader("高级设置")
+            Text("已配对时须先解除配对才能更换服务器。连接受内置证书与公钥固定约束，不能直接连接任意自建服务器。", fontSize = 14.sp)
+            ServerEditor()
             SectionHeader("关于")
             AssistCard {
                 Text(
@@ -170,13 +185,13 @@ fun SettingsScreen(onBack: () -> Unit, onReplayGuide: () -> Unit) {
                     color = Ui.TextPrimary,
                 )
                 Spacer(Modifier.height(8.dp))
-                Bullet("画面与笔迹只经过你自己设定的服务器")
-                Bullet("不采集、不上传任何第三方数据")
+                Bullet("共享画面与标注通过加密连接经中转服务器传输")
+                Bullet("服务端不存储画面和笔迹；本机会保存有界诊断日志")
                 Bullet("常驻服务仅用于保持与对方的连接")
                 Spacer(Modifier.height(10.dp))
                 Text(
                     "包名：" + ctx.packageName,
-                    fontSize = 12.sp,
+                    fontSize = 14.sp,
                     color = Ui.TextTertiary,
                 )
             }
@@ -202,8 +217,7 @@ fun SettingsScreen(onBack: () -> Unit, onReplayGuide: () -> Unit) {
             confirm = "清空",
             danger = true,
             onConfirm = {
-                Link.prefs.clearAll()
-                confirmClear = false
+                Link.reset { confirmClear = false; onBack() }
             },
             onDismiss = { confirmClear = false },
         )
@@ -218,7 +232,7 @@ private fun SettingsTopBar(onBack: () -> Unit) {
     ) {
         Box(
             Modifier
-                .size(40.dp)
+                .size(48.dp)
                 .clip(CircleShape)
                 .clickable(onClick = onBack),
             contentAlignment = Alignment.Center,
@@ -256,7 +270,7 @@ private fun ConnectionCard(connected: Boolean) {
                 )
                 Text(
                     Link.prefs.host + ":" + Link.prefs.port,
-                    fontSize = 12.sp,
+                    fontSize = 14.sp,
                     color = Ui.TextSecondary,
                     modifier = Modifier.padding(top = 2.dp),
                 )
@@ -264,7 +278,7 @@ private fun ConnectionCard(connected: Boolean) {
             OutlinedButton(
                 onClick = { Link.reconnect() },
                 shape = RoundedCornerShape(12.dp),
-            ) { Text("重连", fontSize = 13.sp) }
+            ) { Text("重连", fontSize = 14.sp) }
         }
     }
 }
@@ -277,7 +291,8 @@ private fun ServerEditor() {
     var saved by remember { mutableStateOf(false) }
     val connected by Link.connected.collectAsState()
 
-    val valid = host.isNotBlank() && (port.toIntOrNull() ?: 0) in 1..65535
+    val valid = host.matches(Regex("[A-Za-z0-9.-]+")) && (port.toIntOrNull() ?: 0) in 1..65535 && port != "80"
+    val paired by Link.paired.collectAsState()
     val dirty = host.trim() != Link.prefs.host || (port.toIntOrNull() ?: 0) != Link.prefs.port
 
     LaunchedEffect(saved) {
@@ -292,6 +307,7 @@ private fun ServerEditor() {
             value = host,
             onValueChange = { host = it; saved = false },
             label = { Text("服务器地址（IP 或域名）") },
+            enabled = !paired,
             singleLine = true,
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier.fillMaxWidth(),
@@ -301,7 +317,8 @@ private fun ServerEditor() {
             value = port,
             onValueChange = { v -> port = v.filter { it.isDigit() }.take(5); saved = false },
             label = { Text("端口") },
-            supportingText = { Text("443 = 加密连接，80 = 明文", fontSize = 11.sp) },
+            enabled = !paired,
+            supportingText = { Text("仅支持 HTTPS / WSS，默认端口 443", fontSize = 14.sp) },
             singleLine = true,
             shape = RoundedCornerShape(12.dp),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -311,12 +328,14 @@ private fun ServerEditor() {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Button(
                 onClick = {
+                    if (Link.prefs.paired) return@Button
+                    Link.cancelPair()
                     Link.prefs.host = host.trim()
                     Link.prefs.port = port.toIntOrNull() ?: 443
                     Link.reconnect()
                     saved = true
                 },
-                enabled = valid && dirty,
+                enabled = !paired && valid && dirty,
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Ui.Primary),
                 modifier = Modifier.weight(1f).height(48.dp),
@@ -344,7 +363,13 @@ private fun ServerEditor() {
 
 /** 把设备与配对信息复制到剪贴板，排障时直接贴给别人。 */
 private fun copyDeviceInfo(ctx: Context) {
-    val info = buildString {
+    val info = diagnostics(ctx)
+    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    cm.setPrimaryClip(ClipData.newPlainText("diag", info))
+    Link.emitToast("已复制排障信息")
+}
+
+fun diagnostics(ctx: Context): String = buildString {
         appendLine("远程协助 排障信息")
         appendLine("版本：" + BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")")
         appendLine("包名：" + ctx.packageName)
@@ -354,8 +379,9 @@ private fun copyDeviceInfo(ctx: Context) {
         appendLine("角色：" + (Link.prefs.role ?: "未选择"))
         appendLine("配对：" + (if (Link.prefs.paired) "已配对" else "未配对"))
         appendLine("对方：" + (Link.prefs.peerName ?: "-"))
+        appendLine("连接：${Link.connection.value}；会话：${Link.session.value}；恢复：${Link.recovering.value}")
+        appendLine("权限：${Perms.snapshot(ctx)}")
+        appendLine("收帧：${Link.rxFrames.value}；重连：${Link.reconnectCount.value}；发送：${Link.txFrames.value}；丢帧：${Link.droppedFrames.value}")
+        appendLine("网络往返：${Link.rtt.value}ms；画面传输：${Link.frameAge.value}ms；解码：${Link.decodeMs.value}ms")
+        appendLine("当前画面采集距收到心跳：${Link.frameFreshness.value}ms（静止时增长，不代表网络变慢）")
     }
-    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    cm.setPrimaryClip(ClipData.newPlainText("diag", info))
-    Link.emitToast("已复制排障信息")
-}
