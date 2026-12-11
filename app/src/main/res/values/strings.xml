@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">远程协助</string>
+    <string name="a11y_desc">允许对方在你的手机上代为点击、滑动和输入文字。你随时可以在本页面关闭。</string>
+    <string name="a11y_summary">远程协助操作服务（第二期启用）</string>
+    <string name="link_channel_name">协助请求</string>
+    <string name="link_channel_desc">对方发起协助、中断提醒与权限引导</string>
+    <string name="status_channel_name">连接状态</string>
+    <string name="status_channel_desc">常驻通知，保持与对方的连接</string>
+</resources>

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 只信任应用内置的自签证书（res/raw/assist_ca.crt）。
+     连接 https://8.130.152.212/assist 时校验链，再由 RelayClient 固定该证书的公钥指纹。 -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="@raw/assist_ca" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

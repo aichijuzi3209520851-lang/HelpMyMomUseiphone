@@ -1,0 +1,32 @@
+*.iml
+.gradle
+/local.properties
+/.idea
+.DS_Store
+/build
+/app/build
+/captures
+.externalNativeBuild
+.cxx
+local.properties
+/server/out
+/keystore
+/keystore.properties
+
+# Local caches and generated artifacts
+/.kotlin/
+/.shots/
+__pycache__/
+*.py[cod]
+*.apk
+*.aab
+*.log
+
+# Local credentials and private keys
+.env
+.env.local
+*.jks
+*.keystore
+*.key
+*.p12
+*.pfx

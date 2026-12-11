@@ -1,0 +1,531 @@
+package com.lcw.assist
+
+import android.app.KeyguardManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.Image
+import android.media.ImageReader
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
+import android.provider.Settings
+import android.util.DisplayMetrics
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
+import android.widget.TextView
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.util.zip.CRC32
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+/**
+ * 被协助端出帧服务：MediaProjection 抓屏 -> JPEG -> 中转；
+ * 同时在屏幕上叠加标注层。
+ *
+ * 像素格式用 RGBA_8888 + Bitmap.compress(JPEG)：
+ * 最初按计划走 ImageReader 的 YUV_420_888 直接压 JPEG，但在 Android 17 模拟器上
+ * image.planes 会让进程原生崩溃（ImageReader.nativeCreatePlanes -> NewDirectByteBuffer），
+ * 而且这种崩溃捕获不到、也没法在真机上验证，所以统一改成这一条经过实测的路径。
+ */
+class CaptureService : Service() {
+
+    private val main = Handler(Looper.getMainLooper())
+    private var thread: HandlerThread? = null
+    private var worker: Handler? = null
+    private var projection: MediaProjection? = null
+    private var callback: MediaProjection.Callback? = null
+    private var reader: ImageReader? = null
+    private var display: VirtualDisplay? = null
+    private var overlay: InkOverlayView? = null
+    private var endBtn: View? = null
+    private var scope: CoroutineScope? = null
+    private var bitmap: Bitmap? = null
+    private var rowTmp: ByteArray? = null
+
+    @Volatile private var stopping = false
+    @Volatile private var videoOpen = false
+    @Volatile private var tier = "good"
+    @Volatile private var sent = 0L
+    @Volatile private var skipped = 0L
+    private var curW = 0
+    private var curH = 0
+    private var lastOrientation = 0
+    private var lastSend = 0L
+    private var lastHash = 0
+    private var lastJpegAt = 0L
+    private var encMs = 0L
+    private var encN = 0
+    private var hashBuf: ByteArray? = null
+
+    private val ticker = object : Runnable {
+        override fun run() {
+            overlay?.tick()
+            // 系统在锁屏时会自动停止投屏并回调 onStop；这里再加一道保险，
+            // 个别 ROM 不回调时也能及时收尾并给出"继续"入口
+            if (!stopping && screenGone()) {
+                stopCapture(Proto.R_LOCKED)
+                return
+            }
+            main.postDelayed(this, 50)
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        Link.setup(this)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACT_STOP) {
+            stopCapture(Proto.R_USER)
+            return START_NOT_STICKY
+        }
+        if (projection != null) return START_NOT_STICKY
+        // 只有在"已同意"状态下才允许开始抓屏（请求可能已经超时或被取消）
+        if (Link.session.value != Session.ACCEPTED) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        val code = intent?.getIntExtra(EXTRA_CODE, 0) ?: 0
+        val data = intent?.getParcelableExtra<Intent>(EXTRA_DATA)
+        if (code == 0 || data == null) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        goForeground()
+        startProjection(code, data)
+        return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        stopCapture(Proto.R_USER)
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (newConfig.orientation == lastOrientation || stopping) return
+        lastOrientation = newConfig.orientation
+        main.post {
+            Logx.i("capture", "屏幕方向变化，重建虚拟显示")
+            releaseDisplay()
+            if (!createDisplay()) stopCapture(Proto.R_ROTATED)
+        }
+    }
+
+    // ------------------------------------------------------------------ 启动
+
+    private fun goForeground() {
+        val pi = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val open = PendingIntent.getActivity(
+            this, 21, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), pi
+        )
+        val end = PendingIntent.getBroadcast(
+            this, 22, Intent(this, ActionReceiver::class.java).setAction(LinkService.ACT_END), pi
+        )
+        val n = NotificationCompat.Builder(this, App.CH_STATUS)
+            .setSmallIcon(R.drawable.ic_stat_assist)
+            .setContentTitle("正在被对方协助")
+            .setContentText("屏幕上彩色的标记是对方画的。点边缘的 ✕ 可以结束")
+            .setOngoing(true)
+            .setSilent(true)
+            .setContentIntent(open)
+            .addAction(0, "结束协助", end)
+            .build()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIF, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+        } else {
+            startForeground(NOTIF, n)
+        }
+    }
+
+    private fun startProjection(code: Int, data: Intent) {
+        val mp = try {
+            getSystemService(MediaProjectionManager::class.java).getMediaProjection(code, data)
+        } catch (e: Exception) {
+            Logx.e("capture", "获取投屏令牌失败", e)
+            null
+        }
+        if (mp == null) {
+            stopCapture(Proto.R_ERROR)
+            return
+        }
+        projection = mp
+        val cb = object : MediaProjection.Callback() {
+            override fun onStop() {
+                val gone = screenGone()
+                Logx.i("capture", "投屏被系统停止 screenGone=$gone")
+                stopCapture(if (gone) Proto.R_LOCKED else Proto.R_USER)
+            }
+        }
+        callback = cb
+        mp.registerCallback(cb, main)
+
+        thread = HandlerThread("assist-capture").also { it.start() }
+        worker = Handler(thread!!.looper)
+        addOverlay()
+        lastOrientation = resources.configuration.orientation
+        if (!createDisplay()) {
+            stopCapture(Proto.R_ERROR)
+            return
+        }
+
+        Link.openVideoSender { onVideoOpen() }
+        val s = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        scope = s
+        s.launch { Link.ink.collect { e -> overlay?.let { v -> applyInk(v, e) } } }
+        s.launch {
+            Link.quality.collect { t ->
+                if (t != tier) {
+                    tier = t
+                    Logx.i("capture", "画质档位=$t")
+                }
+            }
+        }
+        s.launch {
+            Link.session.collect {
+                // 会话结束时按真实原因收尾（对端离线、锁屏、对方结束……），日志和提示才对得上
+                if (it == Session.IDLE) stopCapture(Link.endedReason.value ?: Proto.R_USER)
+            }
+        }
+        s.launch {
+            delay(8000)
+            if (!videoOpen) {
+                Logx.e("capture", "视频通道 8 秒未就绪")
+                stopCapture(Proto.R_ERROR)
+            }
+        }
+        main.post(ticker)
+    }
+
+    private fun onVideoOpen() {
+        videoOpen = true
+        val (dw, dh) = realSize()
+        Link.captureStarted(Meta(curW, curH, dw, dh))
+        Logx.i("capture", "视频通道已打开 ${curW}x${curH}")
+    }
+
+    /** 屏幕已熄灭或已锁定：继续抓屏没有意义，协助只能中断。 */
+    private fun screenGone(): Boolean {
+        val pm = getSystemService(PowerManager::class.java)
+        return !pm.isInteractive || getSystemService(KeyguardManager::class.java).isKeyguardLocked
+    }
+
+    // ------------------------------------------------------------------ 抓屏
+
+    private fun createDisplay(): Boolean {
+        val mp = projection ?: return false
+        val (dw, dh) = realSize()
+        val (w, h) = scaled(dw, dh, CAPTURE_LONG_EDGE)
+        return try {
+            val r = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
+            r.setOnImageAvailableListener({ ir -> onImage(ir) }, worker)
+            val vd = mp.createVirtualDisplay(
+                "assist", w, h, resources.displayMetrics.densityDpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, r.surface, null, worker,
+            )
+            reader = r
+            display = vd
+            curW = w
+            curH = h
+            Link.updateMeta(Meta(w, h, dw, dh))
+            true
+        } catch (e: Exception) {
+            Logx.e("capture", "创建虚拟显示失败", e)
+            releaseDisplay()
+            false
+        }
+    }
+
+    private fun releaseDisplay() {
+        runCatching { display?.release() }
+        runCatching { reader?.setOnImageAvailableListener(null, null) }
+        runCatching { reader?.close() }
+        display = null
+        reader = null
+        lastHash = 0
+    }
+
+    private fun onImage(ir: ImageReader) {
+        // 虚拟显示重建时 ImageReader 可能已经被关闭。这里必须兜住异常：
+        // 工作线程里的未捕获异常会直接带倒整个进程。
+        val image = try {
+            ir.acquireLatestImage()
+        } catch (e: Exception) {
+            null
+        } ?: return
+        try {
+            if (!videoOpen || stopping) return
+            val now = System.currentTimeMillis()
+            if (now - lastSend < 1000L / fpsOf(tier)) return
+            val w = image.width
+            val h = image.height
+            val plane = image.planes[0]
+            if (plane.pixelStride != 4) {
+                Logx.e("capture", "意外的像素格式 stride=${plane.pixelStride}")
+                main.post { stopCapture(Proto.R_ERROR) }
+                return
+            }
+            val buf = plane.buffer
+            val rowStride = plane.rowStride
+            val rowBytes = w * 4
+            if (buf.capacity() < (h - 1) * rowStride + rowBytes) {
+                Logx.e("capture", "缓冲区过小 cap=${buf.capacity()} 需要=${(h - 1) * rowStride + rowBytes}")
+                main.post { stopCapture(Proto.R_ERROR) }
+                return
+            }
+            val hash = cheapHash(buf, w * h)
+            // 画面没变就不发；超过 2 秒补发一帧，让对方知道连接还活着
+            if (hash == lastHash && now - lastJpegAt < 2000L) {
+                skipped++
+                return
+            }
+            val t0 = System.currentTimeMillis()
+            var bmp = bitmap
+            if (bmp == null || bmp.width != w || bmp.height != h) {
+                bmp?.recycle()
+                bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                bitmap = bmp
+            }
+            if (rowStride == rowBytes) {
+                buf.position(0)
+                buf.limit(rowBytes * h)
+                bmp.copyPixelsFromBuffer(buf)
+            } else {
+                // 行尾有填充：先按行压紧再拷进 Bitmap
+                val compact = ByteArray(rowBytes * h)
+                val tmp = rowTmp?.takeIf { it.size >= rowBytes } ?: ByteArray(rowBytes).also { rowTmp = it }
+                for (r in 0 until h) {
+                    buf.position(r * rowStride)
+                    buf.get(tmp, 0, rowBytes)
+                    System.arraycopy(tmp, 0, compact, r * rowBytes, rowBytes)
+                }
+                bmp.copyPixelsFromBuffer(ByteBuffer.wrap(compact))
+            }
+            val k = max(w, h).toFloat() / longEdgeOf(tier)
+            val jpeg = if (k > 1.05f) {
+                val ow = max(2, ((w / k).roundToInt() / 2) * 2)
+                val oh = max(2, ((h / k).roundToInt() / 2) * 2)
+                val small = Bitmap.createScaledBitmap(bmp, ow, oh, true)
+                try {
+                    compress(small)
+                } finally {
+                    small.recycle()
+                }
+            } else {
+                compress(bmp)
+            }
+            encMs += System.currentTimeMillis() - t0
+            encN++
+            lastHash = hash
+            lastJpegAt = now
+            lastSend = now
+            if (Link.sendFrame(jpeg)) sent++ else skipped++
+        } catch (e: Exception) {
+            Logx.e("capture", "出帧失败", e)
+        } finally {
+            image.close()
+        }
+    }
+
+    private fun compress(bmp: Bitmap): ByteArray {
+        val baos = ByteArrayOutputStream(bmp.width * bmp.height / 6)
+        bmp.compress(Bitmap.CompressFormat.JPEG, qualityOf(tier), baos)
+        return baos.toByteArray()
+    }
+
+    /**
+     * 整帧 CRC32，用来判断"画面有没有变"。覆盖每一个字节：输入一个字符、
+     * 弹出一个图标这种小范围变化也能立刻察觉。
+     * （抽样哈希会漏掉小范围变化，对方看到的画面最多滞后 2 秒。）
+     */
+    private fun cheapHash(buf: ByteBuffer, pixels: Int): Int {
+        val bytes = pixels * 4
+        var tmp = hashBuf
+        if (tmp == null || tmp.size < bytes) {
+            tmp = ByteArray(bytes)
+            hashBuf = tmp
+        }
+        buf.position(0)
+        buf.get(tmp, 0, bytes)
+        val crc = CRC32()
+        crc.update(tmp, 0, bytes)
+        return crc.value.toInt()
+    }
+
+    private fun fpsOf(t: String) = when (t) {
+        "good" -> 10
+        "mid" -> 6
+        else -> 4
+    }
+
+    private fun qualityOf(t: String) = when (t) {
+        "good" -> 60
+        "mid" -> 50
+        else -> 35
+    }
+
+    private fun longEdgeOf(t: String) = if (t == "bad") 900 else CAPTURE_LONG_EDGE
+
+    private fun realSize(): Pair<Int, Int> {
+        val wm = getSystemService(WindowManager::class.java)
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val b = wm.currentWindowMetrics.bounds
+            b.width() to b.height()
+        } else {
+            val dm = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay.getRealMetrics(dm)
+            dm.widthPixels to dm.heightPixels
+        }
+    }
+
+    private fun scaled(dw: Int, dh: Int, longEdge: Int): Pair<Int, Int> {
+        val k = longEdge.toFloat() / max(dw, dh)
+        val w = ((dw * k).roundToInt() / 2) * 2
+        val h = ((dh * k).roundToInt() / 2) * 2
+        return max(w, 2) to max(h, 2)
+    }
+
+    // ------------------------------------------------------------------ 标注层
+
+    private fun addOverlay() {
+        if (!Settings.canDrawOverlays(this)) {
+            Logx.i("overlay", "没有悬浮窗权限，标注层不显示")
+            return
+        }
+        val wm = getSystemService(WindowManager::class.java)
+        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            type,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT,
+        )
+        val v = InkOverlayView(this)
+        v.setPersist(Link.remotePersist.value)
+        wm.addView(v, lp)
+        overlay = v
+
+        // 结束按钮：贴在右边缘、略高于中线，尽量不挡内容
+        val size = (40 * resources.displayMetrics.density).toInt()
+        val btn = TextView(this).apply {
+            text = "✕"
+            textSize = 18f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(0xB0000000.toInt())
+            }
+            setOnClickListener { stopCapture(Proto.R_USER) }
+        }
+        val blp = WindowManager.LayoutParams(
+            size, size, type, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            x = (6 * resources.displayMetrics.density).toInt()
+            y = -(60 * resources.displayMetrics.density).toInt()
+        }
+        wm.addView(btn, blp)
+        endBtn = btn
+    }
+
+    private fun removeOverlay() {
+        val wm = getSystemService(WindowManager::class.java)
+        overlay?.let { runCatching { wm.removeView(it) } }
+        endBtn?.let { runCatching { wm.removeView(it) } }
+        overlay = null
+        endBtn = null
+    }
+
+    private fun applyInk(v: InkOverlayView, e: InkEvent) {
+        when (e) {
+            is InkEvent.Stroke -> v.onStroke(e)
+            is InkEvent.Clear -> v.clear()
+            is InkEvent.Persist -> v.setPersist(e.on)
+            is InkEvent.Undo -> v.undo(e.id)
+            is InkEvent.Ptr -> v.setPtr(e.x, e.y, e.down)
+        }
+    }
+
+    // ------------------------------------------------------------------ 停止
+
+    private fun stopCapture(reason: String) {
+        if (stopping) return
+        stopping = true
+        Logx.i(
+            "capture",
+            "停止：$reason 已发=$sent 跳过=$skipped 编码平均=${if (encN > 0) encMs / encN else 0}ms",
+        )
+        main.removeCallbacks(ticker)
+        scope?.cancel()
+        scope = null
+        removeOverlay()
+        releaseDisplay()
+        callback?.let { runCatching { projection?.unregisterCallback(it) } }
+        callback = null
+        runCatching { projection?.stop() }
+        projection = null
+        bitmap?.recycle()
+        bitmap = null
+        thread?.quitSafely()
+        thread = null
+        worker = null
+        videoOpen = false
+        Link.captureEnded(reason)
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    companion object {
+        const val ACT_STOP = "com.lcw.assist.action.STOP_CAPTURE"
+        private const val EXTRA_CODE = "code"
+        private const val EXTRA_DATA = "data"
+        private const val NOTIF = 1004
+        private const val CAPTURE_LONG_EDGE = 1180
+
+        fun start(ctx: Context, code: Int, data: Intent) {
+            val i = Intent(ctx, CaptureService::class.java)
+                .putExtra(EXTRA_CODE, code)
+                .putExtra(EXTRA_DATA, data)
+            ContextCompat.startForegroundService(ctx, i)
+        }
+    }
+}

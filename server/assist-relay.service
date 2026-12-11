@@ -1,0 +1,21 @@
+[Unit]
+Description=Assist relay (family remote assistance WebSocket relay)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=admin
+Group=admin
+WorkingDirectory=/opt/assist
+Environment=ASSIST_HOST=127.0.0.1
+Environment=ASSIST_PORT=9100
+Environment=ASSIST_DB=/opt/assist/assist.db
+ExecStart=/opt/evcs/venv/bin/python /opt/assist/relay.py
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
