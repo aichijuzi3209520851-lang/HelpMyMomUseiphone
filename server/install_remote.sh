@@ -11,11 +11,26 @@ grep -nE 'include\s+/etc/nginx/conf\.d/\*\.conf' /etc/nginx/nginx.conf || {
   echo "nginx.conf 没有 include /etc/nginx/conf.d/*.conf，中止（不改动现有配置）"; exit 1;
 }
 
-echo "== 2/6 中转程序"
+echo "== 2/6 备份与独立 Python 环境"
+STAMP=$(date +%Y%m%d-%H%M%S)
+BACKUP="/opt/assist/backups/$STAMP"
+sudo install -d -m 700 "$BACKUP"
+for item in /opt/assist/relay.py /opt/assist/requirements.lock.txt /etc/nginx/conf.d/assist.conf /etc/systemd/system/assist-relay.service; do
+  if sudo test -f "$item"; then sudo cp -p "$item" "$BACKUP/$(basename "$item")"; fi
+done
+if sudo test -f /opt/assist/assist.db; then
+  sudo python3 -c 'import sqlite3,sys; src=sqlite3.connect(sys.argv[1]); dst=sqlite3.connect(sys.argv[2]); src.backup(dst); dst.close(); src.close()' /opt/assist/assist.db "$BACKUP/assist.db"
+fi
+sudo cp -p /etc/nginx/ssl/assist.crt "$BACKUP/assist.crt" 2>/dev/null || true
+sudo cp -p /etc/nginx/ssl/assist.key "$BACKUP/assist.key" 2>/dev/null || true
+# 仅使用本项目环境，不读写其他项目的 Python 环境。
+sudo python3 -m venv /opt/assist/venv
+sudo /opt/assist/venv/bin/python -m pip install -r "$SRC/requirements.lock.txt"
 sudo install -d -m 755 /opt/assist
 sudo chown admin:admin /opt/assist
 sudo install -m 644 "$SRC/relay.py" /opt/assist/relay.py
-/opt/evcs/venv/bin/python -m py_compile /opt/assist/relay.py && echo "relay.py 语法 OK"
+sudo install -m 644 "$SRC/requirements.lock.txt" /opt/assist/requirements.lock.txt
+/opt/assist/venv/bin/python -m py_compile /opt/assist/relay.py && echo "relay.py 语法 OK"
 
 echo "== 3/6 TLS 证书（自签，SAN=IP:$IP，10 年；已存在则保持不变）"
 sudo install -d /etc/nginx/ssl

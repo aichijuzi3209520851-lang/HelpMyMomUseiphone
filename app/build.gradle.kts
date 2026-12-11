@@ -1,4 +1,5 @@
 import java.util.Properties
+import java.io.File
 
 plugins {
     alias(libs.plugins.android.application)
@@ -15,14 +16,14 @@ android {
         applicationId = "com.lcw.assist"
         minSdk = 24
         targetSdk = 37
-        versionCode = 4
-        versionName = "1.3"
+        versionCode = 5
+        versionName = "1.4"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     // 正式签名：读取工程根目录的 keystore.properties（该文件和 keystore/ 都不入库）。
-    // 没有这个文件时退回 debug 证书，只方便本地验证。
+    // Release 缺少配置时明确失败；Debug 仍允许调试证书。
     signingConfigs {
         create("release") {
             val f = rootProject.file("keystore.properties")
@@ -40,11 +41,7 @@ android {
         release {
             // 注意：不要开 optimization。模板里按包名优化 kotlin.** 之后，
             // okhttp 在 release 包里一启动就抛 IllegalAccessError（kotlin.text.f is inaccessible）。
-            signingConfig = if (rootProject.file("keystore.properties").exists()) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
-            }
+            signingConfig = signingConfigs.getByName("release")
         }
         debug {
             // 调试包复用正式证书。否则 debug 包（~/.android/debug.keystore，CN=Android Debug）
@@ -91,3 +88,16 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.test.manifest)
     debugImplementation(libs.androidx.compose.ui.tooling)
 }
+val releaseSigningFile = rootProject.file("keystore.properties")
+val releaseKeyRoot = rootProject.projectDir
+val requireReleaseSigning = tasks.register("requireReleaseSigning") {
+    val signingFile = releaseSigningFile
+    val keyRoot = releaseKeyRoot
+    doLast {
+        check(signingFile.isFile) { "正式包需要本地 keystore.properties，禁止退回调试签名。" }
+        val properties = Properties().apply { signingFile.inputStream().use { load(it) } }
+        check(listOf("storeFile", "storePassword", "keyAlias", "keyPassword").all { !properties.getProperty(it).isNullOrBlank() }) { "正式签名配置不完整。" }
+        check(File(keyRoot, properties.getProperty("storeFile")).isFile) { "正式签名私钥文件不存在。" }
+    }
+}
+tasks.matching { it.name == "preReleaseBuild" }.configureEach { dependsOn(requireReleaseSigning) }

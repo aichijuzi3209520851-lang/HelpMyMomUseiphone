@@ -11,7 +11,7 @@ WorkingDirectory=/opt/assist
 Environment=ASSIST_HOST=127.0.0.1
 Environment=ASSIST_PORT=9100
 Environment=ASSIST_DB=/opt/assist/assist.db
-ExecStart=/opt/evcs/venv/bin/python /opt/assist/relay.py
+ExecStart=/opt/assist/venv/bin/python /opt/assist/relay.py
 Restart=always
 RestartSec=2
 NoNewPrivileges=true
