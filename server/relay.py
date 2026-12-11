@@ -34,15 +34,31 @@ PAIR_TTL = 600           # 配对码有效期（秒）
 CLAIM_WINDOW = 600       # 领取失败计数窗口（秒）
 CLAIM_MAX_FAIL = 10      # 窗口内单个来源最多失败次数
 MAX_PENDING_PER_IP = 6   # 单个来源同时等待配对的上限
+CTL_LIMIT = 64 * 1024
+VIDEO_LIMIT = 2 * 1024 * 1024
+PAIR_IDLE_SECONDS = 60
 VSTAT_INTERVAL = 2.0     # 视频转发统计上报间隔（秒）
 
 log = logging.getLogger("assist")
+BG_TASKS = web.AppKey("bg_tasks", list)
 
 # 这些类型由服务端自己处理/生成，客户端发来的一律丢弃，避免伪造
 SERVER_TYPES = {
     "ping", "pong", "vstat", "presence", "welcome",
-    "pair_code", "pair_done", "unpaired", "peer_offline",
+    "pair_code", "pair_done", "pair_expired", "unpaired", "peer_offline",
 }
+
+
+COMMON_TYPES = {"end", "ended", "state_sync"}
+ALLOWED_TYPES = {
+    "controller": COMMON_TYPES | {"req", "req_cancel", "ink", "ink_clear", "ink_undo", "ink_persist", "ptr", "quality", "echo", "perm_fix"},
+    "helpee": COMMON_TYPES | {"accept", "decline", "ready", "resume_want", "meta", "perms", "echo_back"},
+}
+SESSION_TYPES = set.union(*ALLOWED_TYPES.values()) - {"perms", "perm_fix", "echo", "echo_back", "resume_want"}
+
+
+def valid_sid(value):
+    return type(value) is int and 0 < value <= 9223372036854775807
 
 
 def now_ms() -> int:
@@ -86,7 +102,7 @@ class Store:
 
     def create_pending(self, name: str):
         now = int(time.time())
-        self.db.execute("DELETE FROM pair_codes WHERE expires_at < ?", (now,))
+        self.gc()
         for _ in range(20):
             pair_id = secrets.token_hex(8)
             dev_id = secrets.token_hex(8)
@@ -114,7 +130,7 @@ class Store:
         row = self.db.execute(
             "SELECT pair_id, expires_at FROM pair_codes WHERE code=?", (code,)
         ).fetchone()
-        if not row or row["expires_at"] < now:
+        if not row or row["expires_at"] <= now:
             return None
         pair_id = row["pair_id"]
         helpee = self.db.execute(
@@ -167,8 +183,9 @@ class Store:
         self.db.commit()
 
     def gc(self):
-        self.db.execute("DELETE FROM pair_codes WHERE expires_at < ?", (int(time.time()),))
-        self.db.commit()
+        rows = self.db.execute("SELECT pair_id FROM pair_codes WHERE expires_at <= ?", (int(time.time()),)).fetchall()
+        for row in rows:
+            self.cancel_pending(row["pair_id"])
 
 
 class RateLimiter:
@@ -176,23 +193,29 @@ class RateLimiter:
         self.fails = {}
 
     def ok(self, ip: str) -> bool:
-        now = time.time()
+        now = time.monotonic()
         ts = [t for t in self.fails.get(ip, []) if now - t < CLAIM_WINDOW]
         self.fails[ip] = ts
         return len(ts) < CLAIM_MAX_FAIL
 
     def fail(self, ip: str):
-        self.fails.setdefault(ip, []).append(time.time())
+        self.fails.setdefault(ip, []).append(time.monotonic())
+
+    def gc(self):
+        now = time.monotonic()
+        self.fails = {ip: [t for t in ts if now - t < CLAIM_WINDOW] for ip, ts in self.fails.items() if any(now - t < CLAIM_WINDOW for t in ts)}
 
 
 class Conn:
     """一个设备在某个通道上的连接。"""
 
-    def __init__(self, dev, ws):
+    def __init__(self, dev, ws, protocol=1, sid=0):
         self.id = dev["id"]
         self.role = dev["role"]
         self.name = dev["name"]
         self.pair_id = dev["pair_id"]
+        self.protocol = protocol
+        self.sid = sid
         self.ws = ws
         self.lock = asyncio.Lock()
 
@@ -228,11 +251,15 @@ class Pipe:
         self.w_fwd = 0
         self.w_drop = 0
 
-    def push(self, data: bytes):
+    def clear(self):
+        self.pending = None
+        self.event.clear()
+
+    def push(self, data: bytes, sender=None):
         if self.pending is not None:
             self.drop += 1
             self.w_drop += 1
-        self.pending = data
+        self.pending = (sender, data)
         self.event.set()
 
     async def run(self, get_receiver):
@@ -240,8 +267,8 @@ class Pipe:
             await self.event.wait()
             self.event.clear()
             while self.pending is not None:
-                data, self.pending = self.pending, None
-                recv = get_receiver()
+                (sender, data), self.pending = self.pending, None
+                recv = get_receiver(sender)
                 if recv is None or not await recv.send_bytes(data):
                     self.drop += 1
                     self.w_drop += 1
@@ -255,13 +282,30 @@ class Pair:
 
     def __init__(self, pair_id: str):
         self.id = pair_id
+        self.disconnected_at = None
         self.ctl = {"controller": None, "helpee": None}
         self.video = {"controller": None, "helpee": None}
         self.pipe = {"controller": Pipe(), "helpee": Pipe()}
         self.tasks = [
-            asyncio.create_task(self.pipe["controller"].run(lambda: self.video["helpee"])),
-            asyncio.create_task(self.pipe["helpee"].run(lambda: self.video["controller"])),
+            asyncio.create_task(self.pipe["controller"].run(lambda sender: self.receiver("controller", sender))),
+            asyncio.create_task(self.pipe["helpee"].run(lambda sender: self.receiver("helpee", sender))),
         ]
+
+    def receiver(self, role, sender):
+        if sender is not None and self.video[role] is not sender:
+            return None
+        receiver = self.video[self.other(role)]
+        if receiver is None or sender is None:
+            return None
+        if sender.protocol != receiver.protocol:
+            return None
+        if sender.protocol >= 2 and sender.sid != receiver.sid:
+            return None
+        return receiver
+
+    def clear_frames(self):
+        for pipe in self.pipe.values():
+            pipe.clear()
 
     def other(self, role: str) -> str:
         return "helpee" if role == "controller" else "controller"
@@ -273,6 +317,8 @@ class Pair:
     async def close(self):
         for t in self.tasks:
             t.cancel()
+        self.clear_frames()
+        await asyncio.gather(*self.tasks, return_exceptions=True)
         for slot in (self.ctl, self.video):
             for c in slot.values():
                 if c is not None:
@@ -321,10 +367,17 @@ async def pair_ws(request):
         return web.json_response({"error": "too_many_pending"}, status=429)
     # 客户端用 URL 编码传设备名（HTTP 头不能放非 ASCII）
     name = unquote_plus(request.headers.get("X-Device-Name") or "对方手机").strip()[:32]
-    ws = web.WebSocketResponse(heartbeat=25, max_msg_size=0, compress=False)
+    ws = web.WebSocketResponse(heartbeat=25, max_msg_size=CTL_LIMIT, compress=False)
     await ws.prepare(request)
     code, dev = STORE.create_pending(name)
-    PENDING[code] = {"ws": ws, "dev": dev, "ip": ip, "claimed": False}
+    pending = PENDING[code] = {"ws": ws, "dev": dev, "ip": ip, "claimed": False}
+    async def expire():
+        await asyncio.sleep(PAIR_TTL)
+        if PENDING.get(code) is pending and not pending["claimed"]:
+            STORE.cancel_pending(dev["pair_id"])
+            await ws.send_json({"t": "pair_expired"})
+            await ws.close(code=1000, message=b"expired")
+    expiration = asyncio.create_task(expire())
     log.info("pair code issued ip=%s name=%s", ip, name)
     await ws.send_str(dumps({"t": "pair_code", "code": code, "expires": PAIR_TTL}))
     try:
@@ -333,9 +386,11 @@ async def pair_ws(request):
                 break
     finally:
         pend = PENDING.pop(code, None)
+        expiration.cancel()
         if pend is not None and not pend["claimed"]:
             STORE.cancel_pending(dev["pair_id"])
-            log.info("pair code cancelled code=%s", code)
+            log.info("unclaimed pairing cancelled")
+        await asyncio.gather(expiration, return_exceptions=True)
     return ws
 
 
@@ -370,7 +425,7 @@ async def claim(request):
             await pend["ws"].close(code=1000, message=b"paired")
         except Exception:
             pass
-    log.info("pair claimed code=%s controller=%s", code, name)
+    log.info("pair claimed")
     return web.json_response({
         "token": res["controller"]["token"],
         "self": {"id": res["controller"]["id"], "role": "controller", "name": name},
@@ -407,14 +462,24 @@ async def ws_handler(request):
     if not peer:
         return web.json_response({"error": "unpaired"}, status=403)
 
-    ws = web.WebSocketResponse(heartbeat=25, max_msg_size=0, compress=False)
+    try:
+        protocol = int(request.headers.get("X-Assist-Protocol", "1"))
+        sid = int(request.query.get("sid", "0"))
+    except ValueError:
+        return web.json_response({"error": "bad_protocol"}, status=400)
+    if protocol not in (1, 2) or (channel == "video" and protocol == 2 and not valid_sid(sid)):
+        return web.json_response({"error": "bad_protocol_or_sid"}, status=400)
+    ws = web.WebSocketResponse(heartbeat=25, max_msg_size=CTL_LIMIT if channel == "ctl" else VIDEO_LIMIT, compress=False)
     await ws.prepare(request)
     pair = PAIRS.get(dev["pair_id"])
     if pair is None:
         pair = PAIRS[dev["pair_id"]] = Pair(dev["pair_id"])
     role = dev["role"]
     other = pair.other(role)
-    conn = Conn(dev, ws)
+    conn = Conn(dev, ws, protocol, sid)
+    pair.disconnected_at = None
+    if channel == "video":
+        pair.clear_frames()
     slot = pair.ctl if channel == "ctl" else pair.video
     old = slot[role]
     slot[role] = conn
@@ -428,17 +493,19 @@ async def ws_handler(request):
     if channel == "ctl":
         await conn.send_text({
             "t": "welcome",
-            "self": public(dev),
-            "peer": dict(public(peer), online=pair.online(other)),
+            "self": dict(public(dev), protocol=protocol),
+            "peer": dict(public(peer), online=pair.online(other), protocol=pair.ctl[other].protocol if pair.ctl[other] else 1),
             "srv": now_ms(),
         })
         pconn = pair.ctl[other]
         if pconn is not None:
-            await pconn.send_text(dict(public(dev), t="presence", online=True))
+            await pconn.send_text(dict(public(dev), t="presence", online=True, protocol=protocol))
 
     try:
         async for msg in ws:
             if msg.type == WSMsgType.TEXT:
+                if channel != "ctl" or slot.get(role) is not conn:
+                    continue
                 try:
                     obj = json.loads(msg.data)
                 except Exception:
@@ -449,8 +516,14 @@ async def ws_handler(request):
                 if t == "ping":
                     await conn.send_text({"t": "pong", "ts": obj.get("ts"), "srv": now_ms()})
                     continue
-                if t in SERVER_TYPES:
+                if t in SERVER_TYPES or t not in ALLOWED_TYPES[role]:
                     continue
+                if protocol == 2 and t in SESSION_TYPES:
+                    idle_sync = t == "state_sync" and obj.get("sid") == 0 and obj.get("stage") == "IDLE"
+                    if not idle_sync and not valid_sid(obj.get("sid")):
+                        continue
+                if t in {"end", "ended"}:
+                    pair.clear_frames()
                 pconn = pair.ctl[other]
                 if pconn is None:
                     if t == "req":
@@ -459,20 +532,24 @@ async def ws_handler(request):
                 obj["_from"] = dev["id"]
                 await pconn.send_text(obj)
             elif msg.type == WSMsgType.BINARY:
-                if channel == "video":
-                    pair.pipe[role].push(msg.data)
+                if channel == "video" and role == "helpee" and slot.get(role) is conn:
+                    pair.pipe[role].push(msg.data, conn)
             elif msg.type in (WSMsgType.CLOSE, WSMsgType.CLOSING, WSMsgType.CLOSED):
                 break
     finally:
         was_current = slot.get(role) is conn
         if was_current:
             slot[role] = None
+            if channel == "video":
+                pair.clear_frames()
+            if all(c is None for slot_ in (pair.ctl, pair.video) for c in slot_.values()):
+                pair.disconnected_at = time.monotonic()
         log.info("disconnect role=%s ch=%s id=%s", role, channel, dev["id"])
         # 对端断开也要通知（此时本连接的 ws 通常已经处于关闭状态）
         if channel == "ctl" and was_current:
             pconn = pair.ctl[other]
             if pconn is not None:
-                await pconn.send_text(dict(public(dev), t="presence", online=False))
+                await pconn.send_text(dict(public(dev), t="presence", online=False, protocol=protocol))
     return ws
 
 
@@ -496,28 +573,40 @@ async def vstat_loop():
                 p.w_fwd = p.w_drop = 0
 
 
+async def collect_garbage():
+    STORE.gc()
+    RATE.gc()
+    now = time.monotonic()
+    for key, pair in list(PAIRS.items()):
+        if pair.disconnected_at is not None and now - pair.disconnected_at >= PAIR_IDLE_SECONDS:
+            PAIRS.pop(key, None)
+            await pair.close()
+
+
 async def gc_loop():
     while True:
-        await asyncio.sleep(60)
+        await asyncio.sleep(1)
         try:
-            STORE.gc()
-        except Exception as e:
-            log.warning("gc failed: %s", e)
+            await collect_garbage()
+        except Exception:
+            log.exception("gc failed")
 
 
 async def on_startup(app):
-    app["bg"] = [asyncio.create_task(vstat_loop()), asyncio.create_task(gc_loop())]
+    app[BG_TASKS] = [asyncio.create_task(vstat_loop()), asyncio.create_task(gc_loop())]
 
 
 async def on_cleanup(app):
-    for t in app.get("bg", []):
+    for t in app.get(BG_TASKS, []):
         t.cancel()
+    await asyncio.gather(*app.get(BG_TASKS, []), return_exceptions=True)
     for pair in list(PAIRS.values()):
         await pair.close()
+    PAIRS.clear()
 
 
 def make_app() -> web.Application:
-    app = web.Application()
+    app = web.Application(client_max_size=CTL_LIMIT)
     # 注意：不能用 add_get（它会顺带注册 HEAD，和 WebSocket 握手冲突）
     app.router.add_route("GET", "/assist/health", health)
     app.router.add_route("GET", "/assist/pair", pair_ws)
