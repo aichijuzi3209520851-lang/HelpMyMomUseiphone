@@ -25,6 +25,8 @@ import java.security.MessageDigest
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManagerFactory
@@ -115,12 +117,22 @@ class RelayClient(private val prefs: Prefs) {
     ): WebSocket {
         val b = Request.Builder().url(base() + path).header("X-Assist-Protocol", Proto.VERSION.toString())
         headers.forEach { (k, v) -> b.header(k, v) }
+        val latest = AtomicReference<ByteArray?>(null)
+        val scheduled = AtomicBoolean(false)
+        val drain = object : Runnable {
+            override fun run() {
+                latest.getAndSet(null)?.let(onBytes)
+                scheduled.set(false)
+                if (latest.get() != null && scheduled.compareAndSet(false, true)) main.post(this)
+            }
+        }
         return http.newWebSocket(b.build(), object : WebSocketListener() {
             override fun onOpen(ws: WebSocket, r: Response) = dispatch { onOpen(ws) }
             override fun onMessage(ws: WebSocket, text: String) = dispatch { onText(text) }
             override fun onMessage(ws: WebSocket, bytes: ByteString) {
                 val data = bytes.toByteArray()
-                dispatch { onBytes(data) }
+                latest.set(data)
+                if (scheduled.compareAndSet(false, true)) main.post(drain)
             }
             override fun onClosing(ws: WebSocket, code: Int, reason: String) { ws.close(code, reason) }
             override fun onClosed(ws: WebSocket, code: Int, reason: String) = dispatch { onClosed(code, reason) }
@@ -180,6 +192,7 @@ class RelayClient(private val prefs: Prefs) {
         onError: (String) -> Unit,
     ): () -> Unit {
         val alive = AtomicBoolean(true)
+        val generation = AtomicInteger(0)
         scope.launch {
             var retry = 0
             while (alive.get() && isActive && shouldReconnect()) {
@@ -188,22 +201,23 @@ class RelayClient(private val prefs: Prefs) {
                     onClosed(4001, "尚未配对")
                     return@launch
                 }
+                val attempt = generation.incrementAndGet()
                 val closed = AtomicBoolean(false)
                 val ws = openWs(
                     path = "/ws?ch=ctl",
                     headers = mapOf("Authorization" to "Bearer $token"),
-                    onOpen = { w -> retry = 0; onOpen(w) },
-                    onText = { s -> runCatching { JSONObject(s) }.getOrNull()?.let(onText) },
+                    onOpen = { w -> if (alive.get() && generation.get() == attempt) { retry = 0; onOpen(w) } else w.cancel() },
+                    onText = { s -> if (alive.get() && generation.get() == attempt) runCatching { JSONObject(s) }.getOrNull()?.let(onText) },
                     onClosed = { c, r ->
                         closed.set(true)
                         if (c in TERMINAL) {
                             alive.set(false)
                         }
-                        onClosed(c, r)
+                        if (alive.get() || c in TERMINAL) { if (generation.get() == attempt) onClosed(c, r) }
                     },
                     onError = { m ->
                         closed.set(true)
-                        onError(m)
+                        if (alive.get() && generation.get() == attempt) onError(m)
                     },
                 )
                 // WebSocket 接口没有 isClosed，靠 onClosed/onFailure 置位的 closed 标志判断

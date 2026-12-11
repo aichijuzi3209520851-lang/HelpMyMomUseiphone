@@ -60,98 +60,33 @@ class InkOverlayView(context: Context) : View(context) {
     private var ptrDown = false
     private var ptrAt = 0L
 
-    fun onStroke(e: InkEvent.Stroke) {
-        val w = width.toFloat()
-        val h = height.toFloat()
-        if (w <= 0f || h <= 0f) return
-        val s = strokes.getOrPut(e.id) { Stroke(e.id, e.tool, colorOf(e.color)) }
-        val p = e.pts
-        if (s.tool == Link.TOOL_PEN) {
-            var i = 0
-            var added = 0
-            while (i + 1 < p.size) {
-                val x = p[i] * w
-                val y = p[i + 1] * h
-                if (!s.started) {
-                    s.x0 = x
-                    s.y0 = y
-                    s.path.moveTo(x, y)
-                    s.started = true
-                } else {
-                    s.path.lineTo(x, y)
-                }
-                added++
-                i += 2
-            }
-            if (added == 0) return
-            s.count += added
-            s.single = s.count == 1
-        } else {
-            if (p.size < 4 && s.tool != "tap") return
-            if (p.size < 2) return
-            if (!s.started) {
-                s.x0 = p[0] * w
-                s.y0 = p[1] * h
-                s.started = true
-            }
-            s.x1 = p[p.size - 2] * w
-            s.y1 = p[p.size - 1] * h
-        }
-        if (e.final) {
-            s.done = true
-            s.doneAt = if (persist) 0L else System.currentTimeMillis() + FADE_MS
-        }
-        invalidate()
-    }
-
-    fun clear() {
+    fun show(snapshot: AnnotationSnapshot) {
         strokes.clear()
-        invalidate()
-    }
-
-    /** 对端撤销了一条笔迹：按 id 移除。 */
-    fun undo(id: Long) {
-        if (strokes.remove(id) != null) invalidate()
-    }
-
-    fun setPersist(on: Boolean) {
-        persist = on
-        invalidate()
-    }
-
-    fun setPtr(nx: Float, ny: Float, down: Boolean) {
-        if (nx < 0f || ny < 0f || nx > 1f || ny > 1f) return
-        ptrX = nx * width
-        ptrY = ny * height
-        ptrOn = true
-        ptrDown = down
-        ptrAt = System.currentTimeMillis()
-        invalidate()
-    }
-
-    /** 每 50ms 调一次：处理淡出、指针超时。 */
-    fun tick() {
-        val now = System.currentTimeMillis()
-        var dirty = false
-        if (!persist) {
-            for (s in strokes.values) {
-                if (s.done && s.doneAt == 0L) {
-                    s.doneAt = now + FADE_MS
-                    dirty = true
-                }
+        persist = snapshot.persist
+        for (item in snapshot.strokes) {
+            if (item.points.isEmpty()) continue
+            val s = Stroke(item.id, item.tool, colorOf(item.color))
+            item.points.forEachIndexed { i, p ->
+                val x = p.x * width; val y = p.y * height
+                if (i == 0) { s.x0 = x; s.y0 = y; s.path.moveTo(x, y) }
+                else s.path.lineTo(x, y)
+                s.x1 = x; s.y1 = y
             }
+            s.started = true; s.count = item.points.size; s.single = item.points.size == 1
+            s.done = item.done; s.doneAt = item.expiresAt
+            strokes[s.id] = s
         }
-        if (ptrOn && !ptrDown && now - ptrAt > 1500L) {
-            ptrOn = false
-            dirty = true
-        }
-        if (strokes.isNotEmpty()) dirty = true
-        if (dirty) invalidate()
+        val p = snapshot.pointer
+        ptrOn = p != null
+        if (p != null) { ptrX = p.x * width; ptrY = p.y * height; ptrDown = p.down }
+        invalidate()
     }
+
+    fun tick() { Link.tickAnnotations(); invalidate() }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val now = System.currentTimeMillis()
+        val now = android.os.SystemClock.elapsedRealtime()
         val it = strokes.entries.iterator()
         while (it.hasNext()) {
             val s = it.next().value

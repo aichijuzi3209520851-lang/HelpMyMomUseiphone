@@ -6,6 +6,8 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.SystemClock
 import android.os.Build
 import android.os.PowerManager
@@ -206,7 +208,20 @@ object Link {
     private var govGood = 0
 
     // 标注（被协助端的悬浮层收）
-    val ink = MutableSharedFlow<InkEvent>(0, 512, BufferOverflow.DROP_OLDEST)
+    private val annotationState = AnnotationState { SystemClock.elapsedRealtime() }
+    private val _annotations = MutableStateFlow(AnnotationSnapshot())
+    val annotations = _annotations.asStateFlow()
+    fun tickAnnotations() { if (annotationState.tick()) _annotations.value = annotationState.snapshot() }
+    private fun applyInk(e: InkEvent) {
+        when (e) {
+            is InkEvent.Stroke -> annotationState.stroke(e.id, e.seq, e.tool, e.color, e.pts, e.final)
+            InkEvent.Clear -> annotationState.clear()
+            is InkEvent.Undo -> annotationState.undo(e.id)
+            is InkEvent.Persist -> annotationState.persist(e.on)
+            is InkEvent.Ptr -> annotationState.pointer(e.x, e.y, e.down)
+        }
+        _annotations.value = annotationState.snapshot()
+    }
     val remotePersist get() = _remotePersist.asStateFlow()
     private val _remotePersist = MutableStateFlow(false)
 
@@ -219,9 +234,20 @@ object Link {
         _peerName.value = prefs.peerName.orEmpty()
         _paired.value = prefs.paired
         _receiveEnabled.value = prefs.receiveEnabled
+        context.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) { scope.launch {
+                if (!_connected.value && holders > 0) reconnect()
+                if (_recovering.value && _session.value == Session.LIVE) {
+                    videoRetry?.cancel(); videoRetry = null
+                    if (isController) openVideoReceiver() else openVideoSender(senderReady ?: {})
+                    retryVideo()
+                }
+            } }
+        })
         scope.launch {
             while (isActive) {
                 delay(2000)
+                tickAnnotations()
                 deadlines.expired()?.let { endSession(it) }
                 LinkService.refresh()
                 if (!_connected.value) continue
@@ -474,7 +500,7 @@ object Link {
             Proto.REQ_CANCEL -> if (isHelpee && same(o)) {
                 endLocal(Proto.R_PEER)
             }
-            Proto.ACCEPT -> if (isController && same(o) && _session.value == Session.REQUESTED) {
+            Proto.ACCEPT -> if (isController && same(o) && _session.value in listOf(Session.REQUESTED, Session.PAUSED)) {
                 reqJob?.cancel()
                 _session.value = Session.ACCEPTED
                 startAcceptTimeout()
@@ -490,17 +516,18 @@ object Link {
             }
             Proto.STATE_SYNC -> onState(o)
             Proto.META -> if (isController && same(o)) {
+                if (o.optInt("rev", 1) != _meta.value?.rev) { applyInk(InkEvent.Clear); _frames.value = null }
                 _meta.value = Meta(o.optInt("w"), o.optInt("h"), o.optInt("dw"), o.optInt("dh"), o.optInt("rev", 1))
             }
             Proto.INK -> if (isHelpee && same(o) && _session.value == Session.LIVE && !_recovering.value && o.optInt("rev") == _meta.value?.rev) emitStroke(o)
-            Proto.INK_CLEAR -> if (isHelpee && same(o)) ink.tryEmit(InkEvent.Clear)
-            Proto.INK_UNDO -> if (isHelpee && same(o)) ink.tryEmit(InkEvent.Undo(o.optLong("id")))
+            Proto.INK_CLEAR -> if (isHelpee && same(o)) applyInk(InkEvent.Clear)
+            Proto.INK_UNDO -> if (isHelpee && same(o)) applyInk(InkEvent.Undo(o.optLong("id")))
             Proto.INK_PERSIST -> if (isHelpee && same(o)) {
                 val on = o.optBoolean("on")
                 _remotePersist.value = on
-                ink.tryEmit(InkEvent.Persist(on))
+                applyInk(InkEvent.Persist(on))
             }
-            Proto.PTR -> if (isHelpee && same(o)) ink.tryEmit(
+            Proto.PTR -> if (isHelpee && same(o) && !_recovering.value && o.optInt("rev") == _meta.value?.rev) applyInk(
                 InkEvent.Ptr(o.optDouble("x").toFloat(), o.optDouble("y").toFloat(), o.optBoolean("down"))
             )
             Proto.QUALITY -> if (isHelpee && same(o)) _quality.value = o.optString("tier", "good")
@@ -577,7 +604,7 @@ object Link {
 
     private fun recovered() {
         if (!_connected.value || !_peerOnline.value) return
-        if (_recovering.value) { ink.tryEmit(InkEvent.Clear); sendClear(); sendPersist(prefs.inkPersist); sendMeta() }
+        if (_recovering.value) { applyInk(InkEvent.Clear); sendClear(); sendPersist(prefs.inkPersist); sendMeta() }
         deadlines.recovered()
         _recovering.value = false
         videoRetry?.cancel(); videoRetry = null
@@ -607,7 +634,7 @@ object Link {
         val arr = o.optJSONArray("pts") ?: return
         val pts = FloatArray(arr.length())
         for (i in 0 until arr.length()) pts[i] = arr.optDouble(i).toFloat()
-        ink.tryEmit(
+        applyInk(
             InkEvent.Stroke(
                 o.optLong("id"), o.optInt("seq"), o.optString("tool", TOOL_PEN),
                 o.optString("color", COLOR_RED), pts, o.optBoolean("final"),
@@ -677,6 +704,7 @@ object Link {
             arr.put(round4(pts[i + 1]))
             i += 2
         }
+        applyInk(InkEvent.Stroke(id, seq, tool, color, pts, final))
         sendS(
             Proto.obj(Proto.INK).put("id", id).put("seq", seq).put("tool", tool)
                 .put("color", color).put("pts", arr).put("final", final)
@@ -684,19 +712,24 @@ object Link {
     }
 
     fun sendPtr(x: Float, y: Float, down: Boolean) {
+        if (_session.value != Session.LIVE || _recovering.value) return
+        applyInk(InkEvent.Ptr(x, y, down))
         sendS(Proto.obj(Proto.PTR).put("x", round4(x)).put("y", round4(y)).put("down", down))
     }
 
     fun sendClear() {
+        applyInk(InkEvent.Clear)
         sendS(Proto.obj(Proto.INK_CLEAR))
     }
 
     /** 撤销一条笔迹：对端按 id 移除。 */
     fun sendUndo(id: Long) {
+        applyInk(InkEvent.Undo(id))
         sendS(Proto.obj(Proto.INK_UNDO).put("id", id))
     }
 
     fun sendPersist(on: Boolean) {
+        applyInk(InkEvent.Persist(on))
         prefs.inkPersist = on
         sendS(Proto.obj(Proto.INK_PERSIST).put("on", on))
     }
@@ -714,29 +747,14 @@ object Link {
     }
 
     private fun onReady(sid: Long) {
-        if (_session.value != Session.IDLE && sid == currentSid) {
+        if (sid == currentSid && _session.value in listOf(Session.ACCEPTED, Session.LIVE)) {
             if (_session.value != Session.LIVE) {
-                reqJob?.cancel()
-                acceptJob?.cancel()
                 deadlines.live()
                 _session.value = Session.LIVE
                 openVideoReceiver()
             }
-            return
-        }
-        if (_session.value == Session.IDLE) {
-            if (sid != 0L && sid == resumeSid) {
-                // 对方点"继续"恢复了刚才被打断的会话
-                Logx.i("link", "对方继续了会话 sid=$sid")
-                resumeSid = 0
-                currentSid = sid
-                _endedReason.value = null
-                _session.value = Session.LIVE
-                openVideoReceiver()
-            } else {
-                // 对方还停在一次已经结束的会话里：通知它收尾
-                send(Proto.obj(Proto.END).put("sid", sid).put("reason", Proto.R_PEER))
-            }
+        } else if (sid > 0 && sid != currentSid) {
+            send(Proto.obj(Proto.END).put("sid", sid).put("reason", Proto.R_PEER))
         }
     }
 
@@ -868,6 +886,7 @@ object Link {
         currentSid = resumeSid
         resumeSid = 0
         _session.value = Session.ACCEPTED
+        sendS(Proto.obj(Proto.ACCEPT))
         startAcceptTimeout()
         return true
     }
@@ -886,6 +905,7 @@ object Link {
     }
 
     fun updateMeta(m: Meta) {
+        if (lastMeta?.rev != m.rev) applyInk(InkEvent.Clear)
         lastMeta = m
         _meta.value = m
         sendMeta()
@@ -910,7 +930,7 @@ object Link {
         deadlines.pause()
         closeVideo()
         _frames.value = null
-        ink.tryEmit(InkEvent.Clear)
+        applyInk(InkEvent.Clear)
         _session.value = Session.PAUSED
         _recovering.value = false
         videoRetry?.cancel(); videoRetry = null
@@ -976,7 +996,8 @@ object Link {
         _rxFrames.value = 0; _frameAge.value = 0; _rtt.value = 0
         ageEma = 0.0; govAt = 0; govBad = 0; govGood = 0; lastCaptureTs = 0
         nextStroke.set(1); frameCounter.set(1)
-        ink.tryEmit(InkEvent.Clear)
+        annotationState.clear(resetIds = true)
+        applyInk(InkEvent.Clear)
         LinkService.cancelRequest()
         CaptureService.stopNow(reason)
         if (isController) LinkService.stop(App.app)

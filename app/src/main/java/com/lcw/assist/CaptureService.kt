@@ -17,6 +17,8 @@ import android.media.Image
 import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
+import android.hardware.input.InputManager
+import android.os.SystemClock
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
@@ -66,6 +68,11 @@ class CaptureService : Service() {
     private var scope: CoroutineScope? = null
     private var bitmap: Bitmap? = null
     private var rowTmp: ByteArray? = null
+    private var compactPixels: ByteArray? = null
+    private val encodeBuffer = ByteArrayOutputStream()
+    private var cachedJpeg: ByteArray? = null
+    private var capturedAt = 0L
+    private var viewport = 0
 
     @Volatile private var stopping = false
     @Volatile private var videoOpen = false
@@ -85,6 +92,7 @@ class CaptureService : Service() {
     private val ticker = object : Runnable {
         override fun run() {
             overlay?.tick()
+            if (!Settings.canDrawOverlays(this@CaptureService)) { stopCapture(Proto.R_PERMISSION); return }
             // 系统在锁屏时会自动停止投屏并回调 onStop；这里再加一道保险，
             // 个别 ROM 不回调时也能及时收尾并给出"继续"入口
             if (!stopping && screenGone()) {
@@ -118,8 +126,8 @@ class CaptureService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        goForeground()
-        startProjection(code, data)
+        try { goForeground(); startProjection(code, data) }
+        catch (e: Exception) { Logx.e("capture", "投屏启动失败", e); stopCapture(Proto.R_SERVICE) }
         return START_NOT_STICKY
     }
 
@@ -135,10 +143,9 @@ class CaptureService : Service() {
         super.onConfigurationChanged(newConfig)
         if (newConfig.orientation == lastOrientation || stopping) return
         lastOrientation = newConfig.orientation
-        main.post {
-            Logx.i("capture", "屏幕方向变化，重建虚拟显示")
-            releaseDisplay()
-            if (!createDisplay()) stopCapture(Proto.R_ROTATED)
+        if (Build.VERSION.SDK_INT < 34) {
+            val (w, h) = realSize()
+            worker?.post { if (!stopping && !createDisplay(w, h)) main.post { stopCapture(Proto.R_ROTATED) } }
         }
     }
 
@@ -183,6 +190,10 @@ class CaptureService : Service() {
         }
         projection = mp
         val cb = object : MediaProjection.Callback() {
+            override fun onCapturedContentResize(width: Int, height: Int) {
+                if (width <= 0 || height <= 0 || stopping) return
+                worker?.post { if (!stopping && !createDisplay(width, height)) main.post { stopCapture(Proto.R_ROTATED) } }
+            }
             override fun onStop() {
                 val gone = screenGone()
                 Logx.i("capture", "投屏被系统停止 screenGone=$gone")
@@ -194,17 +205,18 @@ class CaptureService : Service() {
 
         thread = HandlerThread("assist-capture").also { it.start() }
         worker = Handler(thread!!.looper)
-        addOverlay()
+        try { addOverlay() } catch (e: Exception) { stopCapture(Proto.R_PERMISSION); return }
         lastOrientation = resources.configuration.orientation
-        if (!createDisplay()) {
-            stopCapture(Proto.R_ERROR)
-            return
+        val (initialW, initialH) = realSize()
+        worker?.post {
+            if (!createDisplay(initialW, initialH)) main.post { stopCapture(Proto.R_ERROR) }
+            else main.post { if (!stopping) Link.openVideoSender { onVideoOpen() } }
         }
+        worker?.postDelayed(heartbeat, 2000)
 
-        Link.openVideoSender { onVideoOpen() }
         val s = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         scope = s
-        s.launch { Link.ink.collect { e -> overlay?.let { v -> applyInk(v, e) } } }
+        s.launch { Link.annotations.collect { state -> overlay?.show(state) } }
         s.launch {
             Link.quality.collect { t ->
                 if (t != tier) {
@@ -219,20 +231,13 @@ class CaptureService : Service() {
                 if (it == Session.IDLE) stopCapture(Link.endedReason.value ?: Proto.R_USER)
             }
         }
-        s.launch {
-            delay(8000)
-            if (!videoOpen) {
-                Logx.e("capture", "视频通道 8 秒未就绪")
-                stopCapture(Proto.R_ERROR)
-            }
-        }
         main.post(ticker)
     }
 
     private fun onVideoOpen() {
         videoOpen = true
         val (dw, dh) = realSize()
-        Link.captureStarted(Meta(curW, curH, dw, dh))
+        Link.captureStarted(Meta(curW, curH, dw, dh, viewport))
         Logx.i("capture", "视频通道已打开 ${curW}x${curH}")
     }
 
@@ -244,22 +249,34 @@ class CaptureService : Service() {
 
     // ------------------------------------------------------------------ 抓屏
 
-    private fun createDisplay(): Boolean {
+    private fun createDisplay(dw: Int, dh: Int): Boolean {
         val mp = projection ?: return false
-        val (dw, dh) = realSize()
         val (w, h) = scaled(dw, dh, CAPTURE_LONG_EDGE)
+        if (curW == w && curH == h && display != null) return true
         return try {
+            val oldReader = reader
             val r = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
             r.setOnImageAvailableListener({ ir -> onImage(ir) }, worker)
-            val vd = mp.createVirtualDisplay(
-                "assist", w, h, resources.displayMetrics.densityDpi,
-                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, r.surface, null, worker,
-            )
+            if (display == null) {
+                display = mp.createVirtualDisplay(
+                    "assist", w, h, resources.displayMetrics.densityDpi,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, r.surface, null, worker,
+                )
+            } else {
+                display?.surface = null
+                display?.resize(w, h, resources.displayMetrics.densityDpi)
+                display?.surface = r.surface
+            }
             reader = r
-            display = vd
+            oldReader?.setOnImageAvailableListener(null, null)
+            oldReader?.close()
+            cachedJpeg = null
+            lastHash = 0
+            viewport++
             curW = w
             curH = h
-            Link.updateMeta(Meta(w, h, dw, dh))
+            val version = viewport
+            main.post { if (!stopping) { Link.updateMeta(Meta(w, h, dw, dh, version)); overlay?.show(Link.annotations.value) } }
             true
         } catch (e: Exception) {
             Logx.e("capture", "创建虚拟显示失败", e)
@@ -287,7 +304,8 @@ class CaptureService : Service() {
         } ?: return
         try {
             if (!videoOpen || stopping) return
-            val now = System.currentTimeMillis()
+            val acquiredAt = System.currentTimeMillis()
+            val now = SystemClock.elapsedRealtime()
             if (now - lastSend < 1000L / fpsOf(tier)) return
             val w = image.width
             val h = image.height
@@ -305,9 +323,9 @@ class CaptureService : Service() {
                 main.post { stopCapture(Proto.R_ERROR) }
                 return
             }
-            val hash = cheapHash(buf, w * h)
+            val hash = cheapHash(buf, w, h, rowStride)
             // 画面没变就不发；超过 2 秒补发一帧，让对方知道连接还活着
-            if (hash == lastHash && now - lastJpegAt < 2000L) {
+            if (hash == lastHash && cachedJpeg != null) {
                 skipped++
                 return
             }
@@ -324,7 +342,8 @@ class CaptureService : Service() {
                 bmp.copyPixelsFromBuffer(buf)
             } else {
                 // 行尾有填充：先按行压紧再拷进 Bitmap
-                val compact = ByteArray(rowBytes * h)
+                val compact = compactPixels?.takeIf { it.size == rowBytes * h }
+                    ?: ByteArray(rowBytes * h).also { compactPixels = it }
                 val tmp = rowTmp?.takeIf { it.size >= rowBytes } ?: ByteArray(rowBytes).also { rowTmp = it }
                 for (r in 0 until h) {
                     buf.position(r * rowStride)
@@ -351,7 +370,9 @@ class CaptureService : Service() {
             lastHash = hash
             lastJpegAt = now
             lastSend = now
-            if (Link.sendFrame(jpeg)) sent++ else skipped++
+            cachedJpeg = jpeg
+            capturedAt = acquiredAt
+            if (Link.sendFrame(jpeg, acquiredAt)) sent++ else skipped++
         } catch (e: Exception) {
             Logx.e("capture", "出帧失败", e)
         } finally {
@@ -360,9 +381,9 @@ class CaptureService : Service() {
     }
 
     private fun compress(bmp: Bitmap): ByteArray {
-        val baos = ByteArrayOutputStream(bmp.width * bmp.height / 6)
-        bmp.compress(Bitmap.CompressFormat.JPEG, qualityOf(tier), baos)
-        return baos.toByteArray()
+        encodeBuffer.reset()
+        bmp.compress(Bitmap.CompressFormat.JPEG, qualityOf(tier), encodeBuffer)
+        return encodeBuffer.toByteArray()
     }
 
     /**
@@ -370,18 +391,25 @@ class CaptureService : Service() {
      * 弹出一个图标这种小范围变化也能立刻察觉。
      * （抽样哈希会漏掉小范围变化，对方看到的画面最多滞后 2 秒。）
      */
-    private fun cheapHash(buf: ByteBuffer, pixels: Int): Int {
-        val bytes = pixels * 4
-        var tmp = hashBuf
-        if (tmp == null || tmp.size < bytes) {
-            tmp = ByteArray(bytes)
-            hashBuf = tmp
-        }
-        buf.position(0)
-        buf.get(tmp, 0, bytes)
+    private fun cheapHash(buf: ByteBuffer, w: Int, h: Int, rowStride: Int): Int {
+        val bytes = w * 4
+        val tmp = hashBuf?.takeIf { it.size >= bytes } ?: ByteArray(bytes).also { hashBuf = it }
         val crc = CRC32()
-        crc.update(tmp, 0, bytes)
+        for (row in 0 until h) { buf.position(row * rowStride); buf.get(tmp, 0, bytes); crc.update(tmp, 0, bytes) }
         return crc.value.toInt()
+    }
+
+    private val heartbeat = object : Runnable {
+        override fun run() {
+            if (stopping) return
+            val bytes = cachedJpeg
+            val now = SystemClock.elapsedRealtime()
+            if (bytes != null && videoOpen && now - lastSend >= 2000) {
+                if (Link.sendFrame(bytes, capturedAt)) sent++ else skipped++
+                lastSend = now
+            }
+            worker?.postDelayed(this, 1000)
+        }
     }
 
     private fun fpsOf(t: String) = when (t) {
@@ -443,7 +471,8 @@ class CaptureService : Service() {
             PixelFormat.TRANSLUCENT,
         )
         val v = InkOverlayView(this)
-        v.setPersist(Link.remotePersist.value)
+        v.show(Link.annotations.value)
+        lp.alpha = if (Build.VERSION.SDK_INT >= 31) minOf(0.75f, getSystemService(InputManager::class.java).maximumObscuringOpacityForTouch) else 0.75f
         wm.addView(v, lp)
         overlay = v
 
@@ -479,16 +508,6 @@ class CaptureService : Service() {
         endBtn = null
     }
 
-    private fun applyInk(v: InkOverlayView, e: InkEvent) {
-        when (e) {
-            is InkEvent.Stroke -> v.onStroke(e)
-            is InkEvent.Clear -> v.clear()
-            is InkEvent.Persist -> v.setPersist(e.on)
-            is InkEvent.Undo -> v.undo(e.id)
-            is InkEvent.Ptr -> v.setPtr(e.x, e.y, e.down)
-        }
-    }
-
     // ------------------------------------------------------------------ 停止
 
     private fun stopCapture(reason: String) {
@@ -502,13 +521,13 @@ class CaptureService : Service() {
         scope?.cancel()
         scope = null
         removeOverlay()
-        releaseDisplay()
+        val captureWorker = worker
+        captureWorker?.removeCallbacks(heartbeat)
+        captureWorker?.post { releaseDisplay(); bitmap?.recycle(); bitmap = null; cachedJpeg = null; compactPixels = null }
         callback?.let { runCatching { projection?.unregisterCallback(it) } }
         callback = null
         runCatching { projection?.stop() }
         projection = null
-        bitmap?.recycle()
-        bitmap = null
         thread?.quitSafely()
         thread = null
         worker = null

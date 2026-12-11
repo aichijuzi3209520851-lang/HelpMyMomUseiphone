@@ -6,6 +6,15 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import android.os.SystemClock
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -107,6 +116,9 @@ private const val FADE_MS = 3000L
 fun LiveScreen(onEnd: () -> Unit) {
     val session by Link.session.collectAsState()
     val frame by Link.frames.collectAsState()
+    val meta by Link.meta.collectAsState()
+    val snapshot by Link.annotations.collectAsState()
+    val recovering by Link.recovering.collectAsState()
     val age by Link.frameAge.collectAsState()
     val rtt by Link.rtt.collectAsState()
     val quality by Link.quality.collectAsState()
@@ -114,302 +126,126 @@ fun LiveScreen(onEnd: () -> Unit) {
     var bitmap by remember { mutableStateOf<Bitmap?>(null) }
     var tool by remember { mutableStateOf(Link.TOOL_PEN) }
     var color by remember { mutableStateOf(Link.COLOR_RED) }
-    var persist by remember { mutableStateOf(Link.prefs.inkPersist) }
     var showEnd by remember { mutableStateOf(false) }
-    var fps by remember { mutableIntStateOf(0) }
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    val strokes = remember { mutableStateListOf<LocalStroke>() }
-    var ptr by remember { mutableStateOf<Offset?>(null) }
-    var ptrDown by remember { mutableStateOf(false) }
-    var ptrAt by remember { mutableLongStateOf(0L) }
-
+    var advanced by remember { mutableStateOf(false) }
+    var full by remember { mutableStateOf(false) }
+    var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    val activity = LocalContext.current as ComponentActivity
+    var visible by remember { mutableStateOf(activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
+    DisposableEffect(activity) {
+        val observer = LifecycleEventObserver { _, _ -> visible = activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) }
+        activity.lifecycle.addObserver(observer)
+        onDispose { activity.lifecycle.removeObserver(observer) }
+    }
     LaunchedEffect(session) { if (session == Session.IDLE) onEnd() }
-    LaunchedEffect(Unit) { Link.sendPersist(persist) }
-    LaunchedEffect(frame) {
-        val bytes = frame ?: return@LaunchedEffect
-        val b = withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }
-        if (b != null) bitmap = b
-    }
-    LaunchedEffect(Unit) {
-        // 10 秒窗口求平均：单秒的抖动没有参考价值
-        var last = Link.rxFrames.value
-        while (true) {
-            delay(5000)
-            val cur = Link.rxFrames.value
-            fps = ((cur - last) / 5f).toInt()
-            last = cur
+    LaunchedEffect(frame, visible) {
+        if (!visible) return@LaunchedEffect
+        val bytes = frame
+        bitmap = if (bytes == null) null else withContext(Dispatchers.Default) {
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
         }
     }
-    LaunchedEffect(persist, strokes.isEmpty()) {
-        while (true) {
-            delay(100)
-            val t = System.currentTimeMillis()
-            now = t
-            if (!persist) {
-                for (s in strokes) if (s.done && s.doneAt == 0L) s.doneAt = t + FADE_MS
-            }
-            val it = strokes.iterator()
-            while (it.hasNext()) {
-                val s = it.next()
-                if (!persist && s.doneAt != 0L && s.doneAt - t <= 0L) it.remove()
-            }
-            if (ptr != null && !ptrDown && t - ptrAt > 1500L) ptr = null
-            if (strokes.isEmpty() && ptr == null) break
-        }
+    LaunchedEffect(visible) {
+        while (visible) { delay(100); Link.tickAnnotations(); now = SystemClock.elapsedRealtime() }
     }
-
-    Box(Modifier.fillMaxSize().background(Ui.LiveBg)) {
+    val strokes = remember(snapshot) { snapshot.strokes.map { item ->
+        LocalStroke(item.id, item.tool, inkColor(item.color)).also { s ->
+            s.pts.addAll(item.points.map { Offset(it.x, it.y) }); s.done = item.done; s.doneAt = item.expiresAt
+        }
+    } }
+    Column(Modifier.fillMaxSize().background(Ui.LiveBg).systemBarsPadding()) {
+        if (!full) Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(when { recovering -> "画面已暂停，正在重连"; session == Session.PAUSED -> "对方共享已暂停"; bitmap == null -> "等待画面"; age > 450 -> "网络较慢"; else -> "连接正常" }, color = Color.White, fontSize = 18.sp)
+                if (advanced) Text("网络往返 ${rtt}ms · 画面传输 ${age}ms", color = Color.LightGray, fontSize = 14.sp)
+            }
+            MiniChip("结束") { showEnd = true }
+        }
         val bmp = bitmap
-        // 画面铺满全屏；顶栏和工具坞浮在上面
-        if (bmp == null) {
-            Column(
-                Modifier.fillMaxSize(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                com.lcw.assist.ui.AnimatedDots(color = Color.White.copy(alpha = 0.7f))
-                Spacer(Modifier.height(14.dp))
-                Text("正在接通画面…", color = Color.White, fontSize = 18.sp)
-                Spacer(Modifier.height(6.dp))
-                Text("对方正在点「开始」", color = Color.White.copy(alpha = 0.55f), fontSize = 13.sp)
-            }
-        } else {
-            val ratio = bmp.width.toFloat() / bmp.height.toFloat()
-            BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                val maxW = constraints.maxWidth.toFloat()
-                // 画面高度占满，顶栏与工具坞覆盖在上面
-                val maxH = constraints.maxHeight.toFloat()
-                val w = if (maxW / ratio <= maxH) maxW else maxH * ratio
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+            if (bmp == null) Text(if (session == Session.PAUSED) "等待对方解锁后继续共享" else "正在接通画面…", color = Color.White, fontSize = 18.sp)
+            else {
+                val ratio = bmp.width.toFloat() / bmp.height
+                val w = min(constraints.maxWidth.toFloat(), constraints.maxHeight * ratio)
                 val h = w / ratio
                 val density = LocalDensity.current
-                Box(
-                    Modifier
-                        .size(with(density) { w.toDp() }, with(density) { h.toDp() })
-                        .pointerInput(tool, color) {
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false)
-                                val gw = size.width.toFloat()
-                                val gh = size.height.toFloat()
-                                if (gw <= 0f || gh <= 0f) return@awaitEachGesture
-                                val s = LocalStroke(Link.newStroke(), tool, inkColor(color))
-                                strokes.add(s)
-                                val first = Offset(down.position.x / gw, down.position.y / gh)
-                                s.pts.add(first)
-                                if (tool != Link.TOOL_PEN) s.pts.add(first)
-                                var seq = 0
-                                var sentUpTo = 0
-                                var last = System.currentTimeMillis()
-
-                                fun flush(final: Boolean) {
-                                    if (tool == Link.TOOL_PEN) {
-                                        val n = s.pts.size
-                                        if (n > sentUpTo) {
-                                            val arr = FloatArray((n - sentUpTo) * 2)
-                                            for (i in sentUpTo until n) {
-                                                arr[(i - sentUpTo) * 2] = s.pts[i].x
-                                                arr[(i - sentUpTo) * 2 + 1] = s.pts[i].y
-                                            }
-                                            Link.sendStroke(s.id, seq++, tool, color, arr, final)
-                                            sentUpTo = n
-                                        } else if (final) {
-                                            Link.sendStroke(
-                                                s.id, seq++, tool, color,
-                                                floatArrayOf(s.pts[0].x, s.pts[0].y), true,
-                                            )
-                                        }
-                                    } else {
-                                        val a = s.pts[0]
-                                        val b = s.pts[1]
-                                        if (!final || a != b) {
-                                            Link.sendStroke(
-                                                s.id, seq++, tool, color,
-                                                floatArrayOf(a.x, a.y, b.x, b.y), final,
-                                            )
-                                        }
-                                    }
-                                }
-
-                                fun move(p: Offset) {
-                                    val n = Offset((p.x / gw).coerceIn(0f, 1f), (p.y / gh).coerceIn(0f, 1f))
-                                    if (tool == Link.TOOL_PEN) {
-                                        val lp = s.pts.last()
-                                        if (hypot(n.x - lp.x, n.y - lp.y) > 0.004f) s.pts.add(n)
-                                    } else {
-                                        s.pts[1] = n
-                                    }
-                                    ptr = n
-                                    ptrDown = true
-                                    ptrAt = System.currentTimeMillis()
-                                }
-
-                                flush(false)
-                                move(down.position)
-                                Link.sendPtr(s.pts.last().x, s.pts.last().y, true)
-                                try {
-                                    var pressed = true
-                                    while (pressed) {
-                                        val ev = awaitPointerEvent()
-                                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                                        move(ch.position)
-                                        val t = System.currentTimeMillis()
-                                        if (t - last >= 33L) {
-                                            last = t
-                                            flush(false)
-                                            Link.sendPtr(s.pts.last().x, s.pts.last().y, true)
-                                        }
-                                        ch.consume()
-                                        pressed = ch.pressed
-                                    }
-                                } finally {
-                                    flush(true)
-                                    s.done = true
-                                    s.doneAt = if (persist) 0L else System.currentTimeMillis() + FADE_MS
-                                    ptrDown = false
-                                    ptrAt = System.currentTimeMillis()
-                                    Link.sendPtr(s.pts.last().x, s.pts.last().y, false)
-                                }
+                val m = meta
+                val canDraw = visible && !recovering && session == Session.LIVE && m != null && m.h > 0 && abs(ratio - m.w.toFloat() / m.h) < 0.03f
+                Box(Modifier.size(with(density) { w.toDp() }, with(density) { h.toDp() })
+                    .pointerInput(tool, color, canDraw, m?.rev) {
+                        if (!canDraw) return@pointerInput
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            fun norm(p: Offset) = Offset((p.x / size.width).coerceIn(0f, 1f), (p.y / size.height).coerceIn(0f, 1f))
+                            val start = norm(down.position)
+                            var lastPoint = start
+                            val id = Link.newStroke()
+                            val revision = m?.rev
+                            val pending = mutableListOf(start)
+                            var seq = 0
+                            var last = SystemClock.elapsedRealtime()
+                            fun flush(final: Boolean) {
+                                if (revision != Link.meta.value?.rev || Link.recovering.value) return
+                                val pts = if (tool == Link.TOOL_PEN) pending.toList() else listOf(start, lastPoint)
+                                Link.sendStroke(id, seq++, tool, color, pts.flatMap { listOf(it.x, it.y) }.toFloatArray(), final)
+                                pending.clear()
                             }
+                            flush(false)
+                            try {
+                                var pressed = true
+                                while (pressed) {
+                                    val ev = awaitPointerEvent()
+                                    val change = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                    val point = norm(change.position)
+                                    if (hypot(point.x - lastPoint.x, point.y - lastPoint.y) > 0.004f) {
+                                        lastPoint = point
+                                        if (tool == Link.TOOL_PEN) pending.add(point)
+                                    }
+                                    val t = SystemClock.elapsedRealtime()
+                                    if (t - last >= 33 || pending.size >= 512) { last = t; flush(false); Link.sendPtr(point.x, point.y, true) }
+                                    change.consume(); pressed = change.pressed
+                                }
+                            } finally { flush(true); Link.sendPtr(lastPoint.x, lastPoint.y, false) }
                         }
-                ) {
-                    Image(
-                        bitmap = bmp.asImageBitmap(),
-                        contentDescription = "对方屏幕",
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.FillBounds,
-                    )
+                    }) {
+                    Image(bmp.asImageBitmap(), "对方屏幕", Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
                     Canvas(Modifier.fillMaxSize()) {
-                        for (s in strokes) drawStroke(s, now, persist)
-                        val p = ptr
-                        if (p != null) {
-                            drawCircle(
-                                Color.White.copy(alpha = if (ptrDown) 0.7f else 0.35f),
-                                14.dp.toPx(),
-                                Offset(p.x * size.width, p.y * size.height),
-                            )
-                        }
+                        for (stroke in strokes) drawStroke(stroke, now, snapshot.persist)
+                        snapshot.pointer?.let { p -> drawCircle(Color.White.copy(alpha = 0.5f), 14.dp.toPx(), Offset(p.x * size.width, p.y * size.height)) }
+                    }
+                    if (!canDraw) Box(Modifier.fillMaxSize().background(Color(0x55000000)), contentAlignment = Alignment.Center) {
+                        Text(if (recovering) "画面已暂停，正在重连" else "等待共享画面就绪", color = Color.White, fontSize = 18.sp)
                     }
                 }
             }
         }
-
-        // 顶部覆盖条：状态（左）+ 结束（右），浮在画面上不挡内容
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 8.dp)
-                .clip(RoundedCornerShape(18.dp))
-                .background(Color(0x99000000))
-                .padding(horizontal = 14.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = if (bmp == null) "等待画面…"
-                    else "$fps 帧/秒 · 画质 ${if (auto) "自动" else "手动"}",
-                    color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold,
-                )
-                if (bmp != null) {
-                    Text(
-                        text = "画面延迟 ${age}ms · 网络 ${rtt}ms" +
-                            if (age > 450) " · 画面卡了" else "",
-                        color = if (age > 450) Ui.InkYellow else Color.White.copy(alpha = 0.6f),
-                        fontSize = 11.sp,
-                    )
-                }
-            }
-            Box(
-                Modifier
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Ui.Red)
-                    .clickable { showEnd = true }
-                    .padding(horizontal = 14.dp, vertical = 10.dp)
-                    .semantics { contentDescription = "结束协助" }
-            ) {
-                Text("结束协助", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-            }
-        }
-
-        // 底部悬浮坞：工具一行、操作一行，自动贴导航栏
-        Column(
-            Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 10.dp)
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(24.dp))
-                .background(Color(0x99000000))
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-        ) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+        if (full) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+            MiniChip("显示工具") { full = false }
+        } else Column(Modifier.fillMaxWidth().padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ToolChip("画笔", ToolKind.Pen, tool == Link.TOOL_PEN) { tool = Link.TOOL_PEN }
                 ToolChip("圆圈", ToolKind.Circle, tool == Link.TOOL_CIRCLE) { tool = Link.TOOL_CIRCLE }
                 ToolChip("箭头", ToolKind.Arrow, tool == Link.TOOL_ARROW) { tool = Link.TOOL_ARROW }
-                ToolChip("点按", ToolKind.Tap, tool == Link.TOOL_TAP) { tool = Link.TOOL_TAP }
-            }
-            Spacer(Modifier.height(10.dp))
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+                ToolChip("指示点", ToolKind.Tap, tool == Link.TOOL_TAP) { tool = Link.TOOL_TAP }
                 ColorDot(Link.COLOR_RED, Ui.InkRed, color == Link.COLOR_RED) { color = Link.COLOR_RED }
-                Spacer(Modifier.width(8.dp))
                 ColorDot(Link.COLOR_YELLOW, Ui.InkYellow, color == Link.COLOR_YELLOW) { color = Link.COLOR_YELLOW }
-                Spacer(Modifier.weight(1f))
-                MiniChip("撤销") {
-                    if (strokes.isNotEmpty()) {
-                        val s = strokes.removeAt(strokes.lastIndex)
-                        Link.sendUndo(s.id)
-                    }
-                }
-                Spacer(Modifier.width(8.dp))
-                MiniChip("清除") {
-                    strokes.clear()
-                    Link.sendClear()
-                }
-                Spacer(Modifier.width(8.dp))
-                MiniChip(if (persist) "常驻：开" else "常驻", persist) {
-                    persist = !persist
-                    Link.sendPersist(persist)
-                }
-                Spacer(Modifier.width(8.dp))
-                MiniChip(
-                    "画质：" + if (auto) "自动" else when (quality) {
-                        "good" -> "好"
-                        "mid" -> "中"
-                        else -> "差"
-                    },
-                    false,
-                ) {
-                    val next = when {
-                        auto -> "good"
-                        quality == "good" -> "mid"
-                        quality == "mid" -> "bad"
-                        else -> "auto"
-                    }
-                    if (next == "auto") Link.setQuality(quality, true) else Link.setQuality(next, false)
+            }
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                MiniChip("撤销") { snapshot.strokes.lastOrNull()?.let { Link.sendUndo(it.id) } }
+                MiniChip("清除") { Link.sendClear() }
+                MiniChip("更多", advanced) { advanced = !advanced }
+                MiniChip("全屏查看") { full = true }
+            }
+            if (advanced) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                MiniChip(if (snapshot.persist) "常驻：开" else "常驻：关") { Link.sendPersist(!snapshot.persist) }
+                MiniChip("画质：" + if (auto) "自动" else quality) {
+                    when { auto -> Link.setQuality("good", false); quality == "good" -> Link.setQuality("mid", false); quality == "mid" -> Link.setQuality("bad", false); else -> Link.setQuality("good", true) }
                 }
             }
         }
     }
-
-    if (showEnd) {
-        AssistDialog(
-            title = "结束协助？",
-            text = "结束后对方屏幕上的标记会消失，双方回到待命状态。",
-            confirm = "结束协助",
-            danger = true,
-            onConfirm = {
-                Link.endSession()
-                onEnd()
-            },
-            onDismiss = { showEnd = false },
-        )
-    }
+    if (showEnd) AssistDialog(title = "结束协助？", text = "结束后双方停止共享并清除标记。", confirm = "结束协助", danger = true,
+        onConfirm = { Link.endSession(); onEnd() }, onDismiss = { showEnd = false })
 }
 
 @Composable
@@ -434,7 +270,7 @@ private fun ToolChip(label: String, kind: ToolKind, selected: Boolean, onClick: 
         Text(
             label,
             color = if (selected) Color.White else Color.White.copy(alpha = 0.65f),
-            fontSize = 11.sp,
+            fontSize = 14.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             modifier = Modifier.padding(top = 3.dp),
         )
@@ -445,6 +281,7 @@ private fun ToolChip(label: String, kind: ToolKind, selected: Boolean, onClick: 
 private fun MiniChip(text: String, selected: Boolean = false, onClick: () -> Unit) {
     Box(
         Modifier
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(if (selected) Ui.Primary else Ui.DockChip)
             .clickable(onClick = onClick)
@@ -453,7 +290,7 @@ private fun MiniChip(text: String, selected: Boolean = false, onClick: () -> Uni
         Text(
             text,
             color = Color.White,
-            fontSize = 13.sp,
+            fontSize = 16.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
         )
     }
@@ -463,7 +300,7 @@ private fun MiniChip(text: String, selected: Boolean = false, onClick: () -> Uni
 private fun ColorDot(name: String, color: Color, selected: Boolean, onClick: () -> Unit) {
     Box(
         Modifier
-            .size(34.dp)
+            .size(48.dp)
             .clip(CircleShape)
             .background(color)
             .border(
