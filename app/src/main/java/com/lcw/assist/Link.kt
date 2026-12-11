@@ -144,7 +144,8 @@ object Link {
     private val _decodeMs = MutableStateFlow(0L)
     val decodeMs = _decodeMs.asStateFlow()
     fun recordDecode(ms: Long) { _decodeMs.value = ms }
-    private var unpairPending = false
+    private val _unpairing = MutableStateFlow(false)
+    val unpairing = _unpairing.asStateFlow()
     private var connGen = 0
     private var videoGen = 0
 
@@ -483,13 +484,13 @@ object Link {
     }
 
     fun unpair(onDone: () -> Unit) {
-        if (unpairPending) return
-        unpairPending = true
+        if (_unpairing.value) return
+        _unpairing.value = true
         endSession()
         scope.launch(Dispatchers.IO) {
             val result = runCatching { relay!!.unpair() }
             withContext(Dispatchers.Main) {
-                unpairPending = false
+                _unpairing.value = false
                 if (result.isFailure) { say("解除未完成，可重试：${result.exceptionOrNull()?.message}"); return@withContext }
                 endLocal(Proto.R_PEER)
                 LinkService.stop(App.app)

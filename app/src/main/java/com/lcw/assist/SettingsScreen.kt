@@ -72,6 +72,7 @@ fun SettingsScreen(onBack: () -> Unit, onReplayGuide: () -> Unit) {
     val ctx = LocalContext.current
     val connected by Link.connected.collectAsState()
     val paired by Link.paired.collectAsState()
+    val unpairing by Link.unpairing.collectAsState()
     val role = Link.prefs.role
     var confirmUnpair by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
@@ -121,9 +122,9 @@ fun SettingsScreen(onBack: () -> Unit, onReplayGuide: () -> Unit) {
                     SettingRow(
                         glyph = Glyph.Cross,
                         title = "解除配对",
-                        subtitle = "之后需要重新输入 6 位数字",
+                        subtitle = if (unpairing) "正在解除配对，请稍候" else "之后需要重新输入 6 位数字",
                         tint = Ui.Red,
-                        onClick = { confirmUnpair = true },
+                        onClick = { if (!unpairing) confirmUnpair = true },
                     )
                 }
             }
@@ -169,7 +170,7 @@ fun SettingsScreen(onBack: () -> Unit, onReplayGuide: () -> Unit) {
                     title = "清空本机数据",
                     subtitle = "角色、配对、服务器地址全部重置",
                     tint = Ui.Red,
-                    onClick = { confirmClear = true },
+                    onClick = { if (!unpairing) confirmClear = true },
                 )
             }
 
@@ -204,7 +205,7 @@ fun SettingsScreen(onBack: () -> Unit, onReplayGuide: () -> Unit) {
         AssistDialog(
             title = "解除配对？",
             text = "解除后对方无法再发起协助，需要重新输入 6 位数字配对。",
-            confirm = "解除配对",
+            confirm = if (unpairing) "正在解除配对…" else "解除配对",
             danger = true,
             onConfirm = { Link.unpair { confirmUnpair = false } },
             onDismiss = { confirmUnpair = false },
@@ -214,7 +215,7 @@ fun SettingsScreen(onBack: () -> Unit, onReplayGuide: () -> Unit) {
         AssistDialog(
             title = "清空本机数据？",
             text = "角色、配对关系、服务器地址都会被清除，等于回到刚装好的状态。",
-            confirm = "清空",
+            confirm = if (unpairing) "正在解除配对…" else "清空",
             danger = true,
             onConfirm = {
                 Link.reset { confirmClear = false; onBack() }

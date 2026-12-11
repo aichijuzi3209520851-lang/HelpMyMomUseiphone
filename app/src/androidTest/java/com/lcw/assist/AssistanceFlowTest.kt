@@ -1,9 +1,7 @@
 package com.lcw.assist
 
-import android.Manifest
 import android.content.Context
 import android.content.Intent
-import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -105,12 +103,10 @@ class AssistanceFlowTest {
     @Test fun offlineUnpairRetainsCredentialsAndResetDoesNotSucceed() {
         launchPaired(); var done = false
         main { Link.unpair { done = true } }
-        compose.waitUntil(3000) { transport.unpairs == 1 }
-        instrumentation.waitForIdleSync()
+        compose.waitUntil(6000) { transport.unpairs == 1 && !Link.unpairing.value }
         main { assertFalse(done); assertTrue(Link.prefs.paired); assertTrue(Link.paired.value) }
         main { Link.reset { done = true } }
-        compose.waitUntil(3000) { transport.unpairs == 2 }
-        instrumentation.waitForIdleSync()
+        compose.waitUntil(6000) { transport.unpairs == 2 && !Link.unpairing.value }
         main { assertFalse(done); assertTrue(Link.prefs.paired) }
     }
     @Test fun helpeeRejectsBusyRequestAndHonorsPeerEnd() {

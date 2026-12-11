@@ -227,7 +227,7 @@ class LinkService : Service() {
         /** 对方在权限清单里点了"引导开启"。 */
         fun notifyPermFix(item: String) {
             val s = instance ?: return
-            if (item.isEmpty()) return
+            if (item !in setOf("overlay", "notif", "battery")) return
             val pi = PendingIntent.getActivity(s, 14, Perms.intentFor(s, item), PI)
             val n = NotificationCompat.Builder(s, App.CH_LINK)
                 .setSmallIcon(R.drawable.ic_stat_assist)
