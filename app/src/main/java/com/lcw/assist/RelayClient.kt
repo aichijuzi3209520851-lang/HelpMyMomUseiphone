@@ -1,5 +1,7 @@
 package com.lcw.assist
 
+import android.os.Handler
+import android.os.Looper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -40,6 +42,8 @@ import javax.net.ssl.X509TrustManager
  */
 class RelayClient(private val prefs: Prefs) {
 
+    private val main = Handler(Looper.getMainLooper())
+    private fun dispatch(block: () -> Unit) { main.post(block) }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val http: OkHttpClient by lazy { buildClient() }
     private val json = "application/json; charset=utf-8".toMediaType()
@@ -75,14 +79,16 @@ class RelayClient(private val prefs: Prefs) {
     // ------------------------------------------------------------------ HTTP
 
     private fun base(): String {
-        val scheme = if (prefs.port == 80) "http" else "https"
+        val scheme = "https"
         return "$scheme://${prefs.host}:${prefs.port}/assist"
     }
 
     private fun post(path: String, body: JSONObject, token: String? = null): JSONObject {
         val b = Request.Builder().url(base() + path).post(body.toString().toRequestBody(json))
         if (token != null) b.header("Authorization", "Bearer $token")
-        http.newCall(b.build()).execute().use { r ->
+        http.newBuilder().callTimeout(15, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS)
+            .build().newCall(b.build()).execute().use { r ->
+            if (path == "/unpair" && r.code == 401) return JSONObject().put("ok", true)
             val text = r.body?.string().orEmpty()
             if (!r.isSuccessful) throw IOException("服务器返回 ${r.code}")
             return JSONObject(text)
@@ -107,23 +113,28 @@ class RelayClient(private val prefs: Prefs) {
         onClosed: (Int, String) -> Unit,
         onError: (String) -> Unit,
     ): WebSocket {
-        val b = Request.Builder().url(base() + path)
+        val b = Request.Builder().url(base() + path).header("X-Assist-Protocol", Proto.VERSION.toString())
         headers.forEach { (k, v) -> b.header(k, v) }
         return http.newWebSocket(b.build(), object : WebSocketListener() {
-            override fun onOpen(ws: WebSocket, r: Response) = onOpen(ws)
-            override fun onMessage(ws: WebSocket, text: String) = onText(text)
-            override fun onMessage(ws: WebSocket, bytes: ByteString) = onBytes(bytes.toByteArray())
-            override fun onClosed(ws: WebSocket, code: Int, reason: String) = onClosed(code, reason)
+            override fun onOpen(ws: WebSocket, r: Response) = dispatch { onOpen(ws) }
+            override fun onMessage(ws: WebSocket, text: String) = dispatch { onText(text) }
+            override fun onMessage(ws: WebSocket, bytes: ByteString) {
+                val data = bytes.toByteArray()
+                dispatch { onBytes(data) }
+            }
+            override fun onClosing(ws: WebSocket, code: Int, reason: String) { ws.close(code, reason) }
+            override fun onClosed(ws: WebSocket, code: Int, reason: String) = dispatch { onClosed(code, reason) }
             override fun onFailure(ws: WebSocket, t: Throwable, r: Response?) {
                 val code = r?.code ?: 0
-                if (code == 401 || code == 403) onClosed(4001, "令牌已失效") else onError(t.message ?: "网络错误")
+                dispatch { if (code == 401 || code == 403) onClosed(4001, "令牌已失效") else onError(t.message ?: "网络错误") }
             }
         })
     }
 
     /** 被协助端：连接 /pair，先收到 pair_code，被领取后收到 pair_done。 */
-    fun pair(onCode: (String, Int) -> Unit, onDone: (JSONObject) -> Unit, onError: (String) -> Unit) {
-        openWs(
+    fun pair(onCode: (String, Int) -> Unit, onDone: (JSONObject) -> Unit, onError: (String) -> Unit): WebSocket {
+        var done = false
+        return openWs(
             path = "/pair",
             headers = mapOf("X-Device-Name" to URLEncoder.encode(Config.deviceName(), "UTF-8")),
             onOpen = {},
@@ -131,22 +142,24 @@ class RelayClient(private val prefs: Prefs) {
                 val o = runCatching { JSONObject(text) }.getOrNull() ?: return@openWs
                 when (o.optString("t")) {
                     "pair_code" -> onCode(o.optString("code"), o.optInt("expires"))
-                    "pair_done" -> onDone(o)
+                    "pair_done" -> { done = true; onDone(o) }
+                    "pair_expired" -> { done = true; onError("配对码已过期，请重新获取") }
                 }
             },
-            onClosed = { code, _ -> if (code != 1000) onError("连接已关闭（$code）") },
+            onClosed = { code, _ -> if (!done) onError("配对连接已关闭，请重试（$code）") },
             onError = onError,
         )
     }
 
     /** 视频通道（二进制）。 */
     fun openVideo(
+        sid: Long,
         onOpen: () -> Unit,
         onBytes: (ByteArray) -> Unit,
         onClosed: (Int, String) -> Unit,
         onError: (String) -> Unit,
     ): WebSocket = openWs(
-        path = "/ws?ch=video",
+        path = "/ws?ch=video&sid=$sid",
         headers = mapOf("Authorization" to "Bearer ${prefs.token.orEmpty()}"),
         onOpen = { onOpen() },
         onBytes = onBytes,
@@ -175,30 +188,30 @@ class RelayClient(private val prefs: Prefs) {
                     onClosed(4001, "尚未配对")
                     return@launch
                 }
-                var closed = false
+                val closed = AtomicBoolean(false)
                 val ws = openWs(
                     path = "/ws?ch=ctl",
                     headers = mapOf("Authorization" to "Bearer $token"),
                     onOpen = { w -> retry = 0; onOpen(w) },
                     onText = { s -> runCatching { JSONObject(s) }.getOrNull()?.let(onText) },
                     onClosed = { c, r ->
-                        closed = true
+                        closed.set(true)
                         if (c in TERMINAL) {
                             alive.set(false)
-                            onClosed(c, r)
                         }
+                        onClosed(c, r)
                     },
                     onError = { m ->
-                        closed = true
-                        if (retry == 0) onError(m)
+                        closed.set(true)
+                        onError(m)
                     },
                 )
                 // WebSocket 接口没有 isClosed，靠 onClosed/onFailure 置位的 closed 标志判断
-                while (alive.get() && !closed) delay(300)
+                while (alive.get() && !closed.get()) delay(300)
                 runCatching { ws.cancel() }
                 if (!alive.get() || !shouldReconnect()) break
-                retry = (retry + 1).coerceAtMost(6)
-                delay(1000L shl (retry - 1))
+                retry = (retry + 1).coerceAtMost(4)
+                delay((1000L shl (retry - 1)) + kotlin.random.Random.nextLong(0, 250))
             }
         }
         return { alive.set(false) }

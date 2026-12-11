@@ -6,6 +6,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.SystemClock
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
@@ -16,6 +17,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -27,7 +29,8 @@ import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.random.Random
 
-enum class Session { IDLE, REQUESTED, ACCEPTED, LIVE }
+enum class Session { IDLE, REQUESTED, ACCEPTED, LIVE, PAUSED }
+enum class ConnectionState { DISCONNECTED, CONNECTING, CONNECTED, RECONNECTING }
 
 data class Perms(
     val overlay: Boolean,
@@ -81,7 +84,7 @@ data class Perms(
     }
 }
 
-data class Meta(val w: Int, val h: Int, val dw: Int, val dh: Int)
+data class Meta(val w: Int, val h: Int, val dw: Int, val dh: Int, val rev: Int = 1)
 
 sealed class InkEvent {
     data class Stroke(
@@ -108,7 +111,7 @@ object Link {
     const val REQ_TIMEOUT_MS = 60_000L
     const val ACCEPT_TIMEOUT_MS = 90_000L
     const val PEER_LOST_MS = 30_000L
-    const val FRAME_WATCHDOG_MS = 15_000L
+    const val FRAME_WATCHDOG_MS = 5_000L
     const val BEACON_MS = 4_000L
 
     const val TOOL_TAP = "tap"
@@ -142,6 +145,18 @@ object Link {
     private var lastPerms: Perms? = null
 
     @Volatile private var currentSid = 0L
+    val sid: Long get() = currentSid
+    private val deadlines = SessionDeadlines { SystemClock.elapsedRealtime() }
+    val connection get() = _connection.asStateFlow()
+    private val _connection = MutableStateFlow(ConnectionState.DISCONNECTED)
+    val recovering get() = _recovering.asStateFlow()
+    private val _recovering = MutableStateFlow(false)
+    val peerProtocol get() = _peerProtocol.asStateFlow()
+    private val _peerProtocol = MutableStateFlow(1)
+    val receiveEnabled get() = _receiveEnabled.asStateFlow()
+    private val _receiveEnabled = MutableStateFlow(false)
+    private var videoRetry: Job? = null
+    private var senderReady: (() -> Unit)? = null
     private var resumeSid = 0L
     private var resumeWanted = false
     private var lastBeaconAt = 0L
@@ -151,23 +166,38 @@ object Link {
     val isController: Boolean get() = prefs.role == "controller"
     val isHelpee: Boolean get() = prefs.role == "helpee"
 
-    val connected = MutableStateFlow(false)
-    val peerOnline = MutableStateFlow(false)
-    val peerName = MutableStateFlow("")
-    val session = MutableStateFlow(Session.IDLE)
-    val perms = MutableStateFlow<Perms?>(null)
-    val endedReason = MutableStateFlow<String?>(null)
-    val unpaired = MutableStateFlow(false)
-    val paired = MutableStateFlow(false)
+    val connected get() = _connected.asStateFlow()
+    private val _connected = MutableStateFlow(false)
+    val peerOnline get() = _peerOnline.asStateFlow()
+    private val _peerOnline = MutableStateFlow(false)
+    val peerName get() = _peerName.asStateFlow()
+    private val _peerName = MutableStateFlow("")
+    val session get() = _session.asStateFlow()
+    private val _session = MutableStateFlow(Session.IDLE)
+    val perms get() = _perms.asStateFlow()
+    private val _perms = MutableStateFlow<Perms?>(null)
+    val endedReason get() = _endedReason.asStateFlow()
+    private val _endedReason = MutableStateFlow<String?>(null)
+    val unpaired get() = _unpaired.asStateFlow()
+    private val _unpaired = MutableStateFlow(false)
+    val paired get() = _paired.asStateFlow()
+    private val _paired = MutableStateFlow(false)
 
     // 画面（协助端收帧）
-    val frames = MutableStateFlow<ByteArray?>(null)
-    val meta = MutableStateFlow<Meta?>(null)
-    val quality = MutableStateFlow("good")
-    val qualityAuto = MutableStateFlow(true)
-    val rxFrames = MutableStateFlow(0L)
-    val frameAge = MutableStateFlow(0L)
-    val rtt = MutableStateFlow(0L)
+    val frames get() = _frames.asStateFlow()
+    private val _frames = MutableStateFlow<ByteArray?>(null)
+    val meta get() = _meta.asStateFlow()
+    private val _meta = MutableStateFlow<Meta?>(null)
+    val quality get() = _quality.asStateFlow()
+    private val _quality = MutableStateFlow("good")
+    val qualityAuto get() = _qualityAuto.asStateFlow()
+    private val _qualityAuto = MutableStateFlow(true)
+    val rxFrames get() = _rxFrames.asStateFlow()
+    private val _rxFrames = MutableStateFlow(0L)
+    val frameAge get() = _frameAge.asStateFlow()
+    private val _frameAge = MutableStateFlow(0L)
+    val rtt get() = _rtt.asStateFlow()
+    private val _rtt = MutableStateFlow(0L)
 
     @Volatile private var clockOffset = 0L
     private var ageEma = 0.0
@@ -177,7 +207,8 @@ object Link {
 
     // 标注（被协助端的悬浮层收）
     val ink = MutableSharedFlow<InkEvent>(0, 512, BufferOverflow.DROP_OLDEST)
-    val remotePersist = MutableStateFlow(false)
+    val remotePersist get() = _remotePersist.asStateFlow()
+    private val _remotePersist = MutableStateFlow(false)
 
     val toast = MutableSharedFlow<String>(0, 16, BufferOverflow.DROP_OLDEST)
 
@@ -185,25 +216,27 @@ object Link {
         if (::prefs.isInitialized) return
         prefs = Prefs(context.applicationContext)
         relay = RelayClient(prefs)
-        peerName.value = prefs.peerName.orEmpty()
-        paired.value = prefs.paired
+        _peerName.value = prefs.peerName.orEmpty()
+        _paired.value = prefs.paired
+        _receiveEnabled.value = prefs.receiveEnabled
         scope.launch {
             while (isActive) {
                 delay(2000)
-                if (!connected.value) continue
-                val now = System.currentTimeMillis()
+                deadlines.expired()?.let { endSession(it) }
+                LinkService.refresh()
+                if (!_connected.value) continue
+                val now = SystemClock.elapsedRealtime()
                 if (isController) {
-                    if (session.value == Session.LIVE) {
+                    if (_session.value == Session.LIVE) {
                         sendEcho()
                         if (now - maxOf(lastFrameAt, liveAt) > FRAME_WATCHDOG_MS) {
-                            Logx.i("link", "15 秒没有收到画面，结束协助")
-                            endSession(Proto.R_OFFLINE)
+                            startRecovery()
                         }
                     }
                 } else {
                     sendPermsIfChanged()
                     // 存活信标：协助端若发现这是一次已经结束的会话，会回 END 让本端收尾
-                    if (session.value == Session.LIVE && now - lastBeaconAt >= BEACON_MS) {
+                    if (_session.value == Session.LIVE && now - lastBeaconAt >= BEACON_MS) {
                         lastBeaconAt = now
                         sendS(Proto.obj(Proto.READY))
                         sendMeta()
@@ -230,27 +263,34 @@ object Link {
     @Synchronized
     private fun connect() {
         if (!prefs.paired || stopReconnect != null) return
+        _connection.value = if (everConnected) ConnectionState.RECONNECTING else ConnectionState.CONNECTING
         val gen = ++connGen
         stopReconnect = relay!!.autoReconnectCtl(
             shouldReconnect = { prefs.paired && holders > 0 && gen == connGen },
             onOpen = { ws ->
                 if (gen != connGen) return@autoReconnectCtl
                 ctl = ws
-                connected.value = true
+                _connected.value = true
+                _connection.value = ConnectionState.CONNECTED
                 onCtlOpen()
             },
             onText = { o -> if (gen == connGen) onText(o) },
             onClosed = { code, reason ->
                 if (gen != connGen) return@autoReconnectCtl
                 ctl = null
-                connected.value = false
-                peerOnline.value = false
+                _connected.value = false
+                _connection.value = ConnectionState.RECONNECTING
+                startRecovery()
+                _peerOnline.value = false
                 if (code == 4001 || code == 4003) onUnpaired()
                 Logx.i("link", "连接关闭 $code $reason")
             },
             onError = { m ->
                 if (gen != connGen) return@autoReconnectCtl
-                connected.value = false
+                ctl = null
+                _connected.value = false
+                _connection.value = ConnectionState.RECONNECTING
+                startRecovery()
                 Logx.i("link", "连接失败：$m")
             },
         )
@@ -267,15 +307,16 @@ object Link {
         val reconnect = everConnected
         everConnected = true
         Logx.i("link", "已连接")
+        sendState()
         if (isController) {
-            if (reconnect) when (session.value) {
+            if (reconnect) when (_session.value) {
                 Session.REQUESTED -> sendS(Proto.obj(Proto.REQ))
                 Session.LIVE -> openVideoReceiver()
                 else -> Unit
             }
         } else {
             sendPerms()
-            if (reconnect) when (session.value) {
+            if (reconnect) when (_session.value) {
                 Session.ACCEPTED -> sendS(Proto.obj(Proto.ACCEPT))
                 Session.LIVE -> {
                     sendS(Proto.obj(Proto.READY))
@@ -304,23 +345,20 @@ object Link {
         runCatching { ctl?.close(1000, "bye") }
         ctl = null
         closeVideo()
-        connected.value = false
-        peerOnline.value = false
+        _connected.value = false
+        _connection.value = ConnectionState.DISCONNECTED
+        _peerOnline.value = false
     }
 
     private fun disconnect() {
-        // 界面全部退到后台：协助端主动结束会话，不让对方屏幕一直处于被共享状态
-        if (session.value != Session.IDLE) {
-            if (isController) sendS(Proto.obj(Proto.END).put("reason", Proto.R_USER))
-            endLocal(if (isController) Proto.R_USER else Proto.R_OFFLINE)
-        }
+        if (_session.value != Session.IDLE) return
         dropConnection()
     }
 
     fun send(o: JSONObject): Boolean = ctl?.send(o.toString()) ?: false
 
     /** 发送会话内消息，自动带上当前会话号。 */
-    private fun sendS(o: JSONObject): Boolean = send(o.put("sid", currentSid))
+    private fun sendS(o: JSONObject): Boolean = send(o.put("sid", currentSid).put("rev", _meta.value?.rev ?: 1))
 
     private fun say(msg: String) {
         toast.tryEmit(msg)
@@ -328,26 +366,35 @@ object Link {
 
     // ------------------------------------------------------------- 配对
 
-    fun pair(onCode: (String, Int) -> Unit, onDone: () -> Unit, onError: (String) -> Unit) {
-        relay!!.pair(
-            onCode = { c, exp -> scope.launch { onCode(c, exp) } },
+    private var pairSocket: WebSocket? = null
+    private var pairGeneration = 0
+    fun cancelPair() { pairGeneration++; pairSocket?.cancel(); pairSocket = null }
+
+    fun pair(onCode: (String, Int) -> Unit, onDone: () -> Unit, onError: (String) -> Unit): () -> Unit {
+        cancelPair()
+        val generation = pairGeneration
+        pairSocket = relay!!.pair(
+            onCode = { c, exp -> if (generation == pairGeneration) onCode(c, exp) },
             onDone = { o ->
+                if (generation != pairGeneration) return@pair
                 prefs.savePairing(
                     o.getString("token"),
                     o.getJSONObject("self").getString("id"),
                     o.getJSONObject("peer").getString("id"),
                     o.getJSONObject("peer").optString("name"),
+                    o.getJSONObject("self").getString("role"),
                 )
-                peerName.value = prefs.peerName.orEmpty()
-                paired.value = true
+                _peerName.value = prefs.peerName.orEmpty()
+                _paired.value = true
                 Logx.i("pair", "配对完成")
                 scope.launch {
                     ensureConnected()
                     onDone()
                 }
             },
-            onError = { m -> scope.launch { onError(m) } },
+            onError = { m -> if (generation == pairGeneration) onError(m) },
         )
+        return { if (generation == pairGeneration) cancelPair() }
     }
 
     fun claim(code: String, onDone: () -> Unit, onError: (String) -> Unit) {
@@ -359,9 +406,10 @@ object Link {
                     o.getJSONObject("self").getString("id"),
                     o.getJSONObject("peer").getString("id"),
                     o.getJSONObject("peer").optString("name"),
+                    o.getJSONObject("self").getString("role"),
                 )
-                peerName.value = prefs.peerName.orEmpty()
-                paired.value = true
+                _peerName.value = prefs.peerName.orEmpty()
+                _paired.value = true
                 Logx.i("pair", "配对完成")
                 withContext(Dispatchers.Main) {
                     ensureConnected()
@@ -374,13 +422,16 @@ object Link {
     }
 
     fun unpair(onDone: () -> Unit) {
+        endSession()
         scope.launch(Dispatchers.IO) {
-            runCatching { relay!!.unpair() }
+            val result = runCatching { relay!!.unpair() }
             withContext(Dispatchers.Main) {
+                if (result.isFailure) { say("解除未完成，可重试：${result.exceptionOrNull()?.message}"); return@withContext }
                 endLocal(Proto.R_PEER)
+                LinkService.stop(App.app)
                 dropConnection()
                 prefs.clearPairing()
-                paired.value = false
+                _paired.value = false
                 onDone()
             }
         }
@@ -390,8 +441,8 @@ object Link {
         endLocal(Proto.R_PEER)
         dropConnection()
         prefs.clearPairing()
-        paired.value = false
-        unpaired.value = true
+        _paired.value = false
+        _unpaired.value = true
         say("配对已解除")
     }
 
@@ -400,55 +451,60 @@ object Link {
     private fun onText(o: JSONObject) {
         when (o.optString(Proto.T)) {
             Proto.WELCOME -> {
+                val role = o.optJSONObject("self")?.optString("role")
+                if (role in listOf("helpee", "controller") && role != prefs.role) {
+                    prefs.restoreRole(role!!)
+                    say("已恢复已配对的身份")
+                }
                 val peer = o.optJSONObject("peer")
-                peerName.value = peer?.optString("name").orEmpty()
-                peerOnline.value = peer?.optBoolean("online") == true
+                _peerProtocol.value = peer?.optInt("protocol", 1) ?: 1
+                _peerName.value = peer?.optString("name").orEmpty()
+                _peerOnline.value = peer?.optBoolean("online") == true
                 onPresence()
             }
             Proto.PRESENCE -> {
-                peerOnline.value = o.optBoolean("online")
-                if (o.has("name")) peerName.value = o.optString("name")
+                _peerProtocol.value = o.optInt("protocol", 1)
+                _peerOnline.value = o.optBoolean("online")
+                if (o.has("name")) _peerName.value = o.optString("name")
                 onPresence()
             }
-            Proto.PEER_OFFLINE -> if (isController && session.value == Session.IDLE) say("对方不在线")
+            Proto.PEER_OFFLINE -> if (isController && _session.value == Session.IDLE) say("对方不在线")
             Proto.UNPAIRED -> onUnpaired()
             Proto.REQ -> if (isHelpee) onRequest(o.optLong("sid"))
-            Proto.REQ_CANCEL -> if (isHelpee && same(o) && session.value == Session.REQUESTED) {
+            Proto.REQ_CANCEL -> if (isHelpee && same(o)) {
                 endLocal(Proto.R_PEER)
             }
-            Proto.ACCEPT -> if (isController && same(o) && session.value == Session.REQUESTED) {
+            Proto.ACCEPT -> if (isController && same(o) && _session.value == Session.REQUESTED) {
                 reqJob?.cancel()
-                session.value = Session.ACCEPTED
+                _session.value = Session.ACCEPTED
+                startAcceptTimeout()
             }
             Proto.DECLINE -> if (isController && same(o)) {
                 reqJob?.cancel()
                 endLocal(o.optString("reason", Proto.R_DECLINED))
             }
             Proto.READY -> if (isController) onReady(o.optLong("sid"))
-            Proto.END -> if (isHelpee && same(o)) {
-                if (session.value == Session.LIVE) captureEnded(Proto.R_PEER) else endLocal(Proto.R_PEER)
+            Proto.END, Proto.ENDED -> if (same(o)) {
+                val reason = o.optString("reason", Proto.R_PEER)
+                if (reason == Proto.R_LOCKED) pauseLocal() else endLocal(reason)
             }
-            Proto.ENDED -> if (isController && same(o)) {
-                val r = o.optString("reason", Proto.R_USER)
-                if (r == Proto.R_LOCKED || r == Proto.R_ROTATED) resumeSid = currentSid
-                endLocal(r)
-            }
+            Proto.STATE_SYNC -> onState(o)
             Proto.META -> if (isController && same(o)) {
-                meta.value = Meta(o.optInt("w"), o.optInt("h"), o.optInt("dw"), o.optInt("dh"))
+                _meta.value = Meta(o.optInt("w"), o.optInt("h"), o.optInt("dw"), o.optInt("dh"), o.optInt("rev", 1))
             }
-            Proto.INK -> if (isHelpee && same(o)) emitStroke(o)
+            Proto.INK -> if (isHelpee && same(o) && _session.value == Session.LIVE && !_recovering.value && o.optInt("rev") == _meta.value?.rev) emitStroke(o)
             Proto.INK_CLEAR -> if (isHelpee && same(o)) ink.tryEmit(InkEvent.Clear)
             Proto.INK_UNDO -> if (isHelpee && same(o)) ink.tryEmit(InkEvent.Undo(o.optLong("id")))
             Proto.INK_PERSIST -> if (isHelpee && same(o)) {
                 val on = o.optBoolean("on")
-                remotePersist.value = on
+                _remotePersist.value = on
                 ink.tryEmit(InkEvent.Persist(on))
             }
             Proto.PTR -> if (isHelpee && same(o)) ink.tryEmit(
                 InkEvent.Ptr(o.optDouble("x").toFloat(), o.optDouble("y").toFloat(), o.optBoolean("down"))
             )
-            Proto.QUALITY -> if (isHelpee && same(o)) quality.value = o.optString("tier", "good")
-            Proto.PERMS -> if (isController) perms.value = readPerms(o)
+            Proto.QUALITY -> if (isHelpee && same(o)) _quality.value = o.optString("tier", "good")
+            Proto.PERMS -> if (isController) _perms.value = readPerms(o)
             Proto.PERM_FIX -> if (isHelpee) LinkService.notifyPermFix(o.optString("item"))
             Proto.ECHO -> send(
                 Proto.obj(Proto.ECHO_BACK).put("ts", o.optLong("ts")).put("hs", System.currentTimeMillis())
@@ -458,11 +514,11 @@ object Link {
                 val now = System.currentTimeMillis()
                 val r = now - t0
                 if (r in 0..10_000) {
-                    rtt.value = r
+                    _rtt.value = r
                     clockOffset = o.optLong("hs") - (t0 + r / 2)
                 }
             }
-            Proto.RESUME_WANT -> if (isController && session.value == Session.IDLE) {
+            Proto.RESUME_WANT -> if (isController && _session.value == Session.IDLE) {
                 say("对方想继续协助，已重新发起")
                 request()
             }
@@ -474,13 +530,12 @@ object Link {
 
     /** 消息是否属于当前会话。 */
     private fun same(o: JSONObject): Boolean =
-        currentSid != 0L && o.optLong("sid") == currentSid && session.value != Session.IDLE
+        currentSid != 0L && o.optLong("sid") == currentSid && _session.value != Session.IDLE
 
     private fun onPresence() {
-        if (peerOnline.value) {
-            peerLostJob?.cancel()
-            peerLostJob = null
-            if (isHelpee && session.value == Session.IDLE && resumeWanted) {
+        if (_peerOnline.value) {
+            sendState()
+            if (isHelpee && _session.value == Session.IDLE && resumeWanted) {
                 resumeWanted = false
                 send(Proto.obj(Proto.RESUME_WANT))
             }
@@ -491,13 +546,54 @@ object Link {
 
     /** 对端离线：给 30 秒宽限（网络抖动会自动重连），超时仍不在线才结束会话。 */
     private fun peerLost() {
-        if (session.value == Session.IDLE || peerLostJob?.isActive == true) return
-        peerLostJob = scope.launch {
-            delay(PEER_LOST_MS)
-            if (session.value != Session.IDLE && !peerOnline.value) {
-                Logx.i("link", "对端离线超过 30 秒，结束协助")
-                if (isHelpee && session.value == Session.LIVE) captureEnded(Proto.R_OFFLINE)
-                else endLocal(Proto.R_OFFLINE)
+        startRecovery()
+    }
+
+    private fun sendState() {
+        send(Proto.obj(Proto.STATE_SYNC).put("sid", currentSid).put("stage", _session.value.name)
+            .put("projectionActive", isHelpee && _session.value == Session.LIVE && CaptureService.active)
+            .put("rev", _meta.value?.rev ?: 1))
+    }
+
+    private fun onState(o: JSONObject) {
+        if (_session.value == Session.IDLE) {
+            if (o.optLong("sid") != 0L) send(Proto.obj(Proto.END).put("sid", o.optLong("sid")).put("reason", Proto.R_PEER))
+            return
+        }
+        if (!same(o) || o.optString("stage") == "IDLE") { endSession(Proto.R_PEER); return }
+        if (_session.value == Session.LIVE && isController && !o.optBoolean("projectionActive")) {
+            if (o.optString("stage") == "PAUSED") pauseLocal()
+            else if (o.optString("stage") != "LIVE") endSession(Proto.R_PEER)
+        }
+        if (_recovering.value && _session.value == Session.LIVE) retryVideo()
+    }
+
+    private fun startRecovery() {
+        if (_session.value == Session.IDLE || _session.value == Session.PAUSED) return
+        deadlines.recovering()
+        _recovering.value = true
+        if (_session.value == Session.LIVE) retryVideo()
+    }
+
+    private fun recovered() {
+        if (!_connected.value || !_peerOnline.value) return
+        if (_recovering.value) { ink.tryEmit(InkEvent.Clear); sendClear(); sendPersist(prefs.inkPersist); sendMeta() }
+        deadlines.recovered()
+        _recovering.value = false
+        videoRetry?.cancel(); videoRetry = null
+    }
+
+    private fun retryVideo() {
+        if (videoRetry?.isActive == true) return
+        videoRetry = scope.launch {
+            var attempt = 0
+            while (_session.value == Session.LIVE && _recovering.value) {
+                delay((1000L shl attempt.coerceAtMost(3)) + Random.nextLong(0, 250))
+                if (_connected.value && _peerOnline.value) {
+                    if (isController) openVideoReceiver() else openVideoSender(senderReady ?: {})
+                    sendState()
+                }
+                attempt++
             }
         }
     }
@@ -522,33 +618,48 @@ object Link {
     // ------------------------------------------------------------- 协助端
 
     fun request() {
-        if (session.value != Session.IDLE) return
-        if (!connected.value) {
+        if (_session.value != Session.IDLE) return
+        if (!_connected.value) {
             say("尚未连接到服务器")
             return
         }
-        if (!peerOnline.value) {
+        if (!_peerOnline.value) {
             say("对方不在线")
             return
         }
-        endedReason.value = null
-        resumeSid = 0
-        currentSid = Random.nextLong(1L, Long.MAX_VALUE)
-        session.value = Session.REQUESTED
-        sendS(Proto.obj(Proto.REQ))
-        reqJob?.cancel()
-        reqJob = scope.launch {
-            delay(REQ_TIMEOUT_MS)
-            if (session.value == Session.REQUESTED) {
-                sendS(Proto.obj(Proto.REQ_CANCEL))
-                endLocal(Proto.R_TIMEOUT)
-            }
+        if (_peerProtocol.value != Proto.VERSION) { say("请双方升级至 v1.4 后再协助"); return }
+        LinkService.startSession(App.app) { success ->
+            if (success) beginRequest() else say("持续通知服务启动失败，请检查通知和后台设置后重试")
         }
     }
 
+    private fun beginRequest() {
+        if (_session.value != Session.IDLE || !_connected.value || !_peerOnline.value) { LinkService.stop(App.app); return }
+        _endedReason.value = null
+        resumeSid = 0
+        currentSid = Random.nextLong(1L, Long.MAX_VALUE)
+        _session.value = Session.REQUESTED
+        sendS(Proto.obj(Proto.REQ))
+        deadlines.request(currentSid)
+    }
+
     fun endSession(reason: String = Proto.R_USER) {
-        if (session.value != Session.IDLE) sendS(Proto.obj(Proto.END).put("reason", reason))
+        val id = currentSid
         endLocal(reason)
+        if (id != 0L) send(Proto.obj(Proto.END).put("sid", id).put("reason", reason))
+    }
+
+    fun setReceiving(on: Boolean) {
+        prefs.receiveEnabled = on
+        _receiveEnabled.value = on
+        if (on && prefs.paired && isHelpee) LinkService.start(App.app)
+        else { endSession(); LinkService.stop(App.app) }
+    }
+
+    fun reset(onDone: () -> Unit) {
+        val clear = { endSession(); LinkService.stop(App.app); dropConnection(); cancelPair(); prefs.clearAll();
+            _paired.value = false; _peerName.value = ""; _receiveEnabled.value = false; onDone() }
+        if (prefs.paired) unpair(clear) else clear()
     }
 
     fun sendEcho() {
@@ -558,6 +669,7 @@ object Link {
     fun newStroke(): Long = nextStroke.getAndIncrement()
 
     fun sendStroke(id: Long, seq: Int, tool: String, color: String, pts: FloatArray, final: Boolean) {
+        if (_session.value != Session.LIVE || _recovering.value) return
         val arr = JSONArray()
         var i = 0
         while (i + 1 < pts.size) {
@@ -591,9 +703,9 @@ object Link {
 
     /** tier: auto / good / mid / bad。 */
     fun setQuality(tier: String, auto: Boolean) {
-        qualityAuto.value = auto
-        if (tier == "auto" || tier == quality.value) return
-        quality.value = tier
+        _qualityAuto.value = auto
+        if (tier == "auto" || tier == _quality.value) return
+        _quality.value = tier
         sendS(Proto.obj(Proto.QUALITY).put("tier", tier))
     }
 
@@ -602,22 +714,24 @@ object Link {
     }
 
     private fun onReady(sid: Long) {
-        if (session.value != Session.IDLE && sid == currentSid) {
-            if (session.value != Session.LIVE) {
+        if (_session.value != Session.IDLE && sid == currentSid) {
+            if (_session.value != Session.LIVE) {
                 reqJob?.cancel()
-                session.value = Session.LIVE
+                acceptJob?.cancel()
+                deadlines.live()
+                _session.value = Session.LIVE
                 openVideoReceiver()
             }
             return
         }
-        if (session.value == Session.IDLE) {
+        if (_session.value == Session.IDLE) {
             if (sid != 0L && sid == resumeSid) {
                 // 对方点"继续"恢复了刚才被打断的会话
                 Logx.i("link", "对方继续了会话 sid=$sid")
                 resumeSid = 0
                 currentSid = sid
-                endedReason.value = null
-                session.value = Session.LIVE
+                _endedReason.value = null
+                _session.value = Session.LIVE
                 openVideoReceiver()
             } else {
                 // 对方还停在一次已经结束的会话里：通知它收尾
@@ -628,12 +742,13 @@ object Link {
 
     private fun openVideoReceiver() {
         closeVideo()
-        frames.value = null
+        _frames.value = null
         lastFrameAt = 0L
-        liveAt = System.currentTimeMillis()
+        liveAt = SystemClock.elapsedRealtime()
         sendEcho()
         val gen = ++videoGen
         video = relay!!.openVideo(
+            sid = currentSid,
             onOpen = { if (gen == videoGen) { videoLive = true; Logx.i("video", "接收通道已打开") } },
             onBytes = { b -> if (gen == videoGen) onFrameBytes(b) },
             onClosed = { _, _ -> videoLost(gen) },
@@ -642,10 +757,10 @@ object Link {
     }
 
     private fun videoLost(gen: Int) {
-        if (gen != videoGen || !videoLive) return
+        if (gen != videoGen) return
         videoLive = false
-        // 对端在线时视频通道断开说明出帧侧已经停了；对端离线时交给 30 秒宽限处理
-        if (session.value == Session.LIVE && peerOnline.value) endLocal(Proto.R_OFFLINE)
+        video = null
+        startRecovery()
     }
 
     /** 帧格式：12 字节头（4 字节帧号 + 8 字节采集时刻毫秒，均为大端） + JPEG。 */
@@ -654,17 +769,19 @@ object Link {
         var ts = 0L
         for (i in 4..11) ts = (ts shl 8) or (b[i].toLong() and 0xFF)
         val age = (System.currentTimeMillis() + clockOffset - ts).coerceAtLeast(0L)
-        frameAge.value = age
-        rxFrames.value = rxFrames.value + 1
-        lastFrameAt = System.currentTimeMillis()
-        frames.value = b.copyOfRange(12, b.size)
-        govern(age)
+        _frameAge.value = age
+        _rxFrames.value = _rxFrames.value + 1
+        lastFrameAt = SystemClock.elapsedRealtime()
+        recovered()
+        _frames.value = b.copyOfRange(12, b.size)
+        if (ts != lastCaptureTs) { lastCaptureTs = ts; govern(age) }
     }
 
     /** 按画面延迟自动升降档：连续 4 秒超过 450ms 降一档，连续 10 秒低于 160ms 升一档。 */
+    private var lastCaptureTs = 0L
     private fun govern(age: Long) {
         ageEma = if (ageEma == 0.0) age.toDouble() else ageEma * 0.8 + age * 0.2
-        if (!qualityAuto.value) return
+        if (!_qualityAuto.value) return
         val now = System.currentTimeMillis()
         if (now - govAt < 2000) return
         govAt = now
@@ -675,7 +792,7 @@ object Link {
         } else {
             govBad = 0; govGood = 0
         }
-        val tier = quality.value
+        val tier = _quality.value
         if (govBad >= 2 && tier != "bad") {
             setQuality(if (tier == "good") "mid" else "bad", true)
             govBad = 0
@@ -689,12 +806,15 @@ object Link {
 
     private fun onRequest(sid: Long) {
         if (sid == 0L) return
-        if (session.value != Session.IDLE && sid != currentSid) {
-            // 旧会话还没收尾（比如协助端已经结束但本端没收到）：先结束
-            Logx.i("req", "收到新请求 sid=$sid，旧会话先结束")
-            if (session.value == Session.LIVE) captureEnded(Proto.R_PEER) else endLocal(Proto.R_PEER)
+        if (_session.value != Session.IDLE && sid != currentSid) {
+            send(Proto.obj(Proto.DECLINE).put("sid", sid).put("reason", Proto.R_BUSY))
+            return
         }
-        when (session.value) {
+        if (!prefs.receiveEnabled || _peerProtocol.value != Proto.VERSION) {
+            send(Proto.obj(Proto.DECLINE).put("sid", sid).put("reason", Proto.R_INCOMPATIBLE))
+            return
+        }
+        when (_session.value) {
             Session.IDLE -> {
                 if (App.app.getSystemService(KeyguardManager::class.java).isKeyguardLocked) {
                     Logx.i("req", "锁屏中，拒绝请求")
@@ -702,9 +822,11 @@ object Link {
                     return
                 }
                 currentSid = sid
-                session.value = Session.REQUESTED
+                _session.value = Session.REQUESTED
+                deadlines.request(sid)
                 LinkService.notifyRequest()
             }
+            Session.PAUSED -> Unit
             Session.REQUESTED -> Unit
             Session.ACCEPTED -> if (sid == currentSid) sendS(Proto.obj(Proto.ACCEPT))
             Session.LIVE -> if (sid == currentSid) {
@@ -715,54 +837,49 @@ object Link {
     }
 
     fun accept() {
-        if (session.value != Session.REQUESTED) return
+        if (_session.value != Session.REQUESTED) return
         resumeWanted = false
-        session.value = Session.ACCEPTED
+        _session.value = Session.ACCEPTED
         sendS(Proto.obj(Proto.ACCEPT))
         LinkService.cancelRequest()
         startAcceptTimeout()
     }
 
     fun decline() {
-        if (session.value != Session.REQUESTED) return
+        if (_session.value != Session.REQUESTED) return
         sendS(Proto.obj(Proto.DECLINE))
         endLocal(Proto.R_USER)
     }
 
     /** 同意后 90 秒内没有完成投屏授权就取消，避免授权窗一直挂着。 */
     private fun startAcceptTimeout() {
-        acceptJob?.cancel()
-        acceptJob = scope.launch {
-            delay(ACCEPT_TIMEOUT_MS)
-            if (session.value == Session.ACCEPTED) {
-                Logx.i("req", "同意后 90 秒未授权，取消")
-                endLocal(Proto.R_TIMEOUT)
-            }
-        }
+        deadlines.consent(currentSid)
     }
 
     /** 锁屏/旋转中断后点"继续"：回到刚才的会话号，等待重新授权。 */
     fun tryResume(): Boolean {
-        if (session.value != Session.IDLE) return false
+        if (_session.value != Session.PAUSED || deadlines.expired() != null) return false
         resumeWanted = false
-        if (resumeSid == 0L || !peerOnline.value) {
+        if (resumeSid == 0L || !_peerOnline.value) {
             resumeWanted = true
             send(Proto.obj(Proto.RESUME_WANT))
             return false
         }
         currentSid = resumeSid
         resumeSid = 0
-        session.value = Session.ACCEPTED
+        _session.value = Session.ACCEPTED
         startAcceptTimeout()
         return true
     }
 
     fun captureStarted(m: Meta) {
+        if (_session.value != Session.ACCEPTED || !deadlines.acceptsConsent(currentSid)) return
+        deadlines.live()
         lastMeta = m
-        meta.value = m
+        _meta.value = m
         acceptJob?.cancel()
-        session.value = Session.LIVE
-        lastBeaconAt = System.currentTimeMillis()
+        _session.value = Session.LIVE
+        lastBeaconAt = SystemClock.elapsedRealtime()
         sendS(Proto.obj(Proto.READY))
         sendMeta()
         sendPerms()
@@ -770,22 +887,36 @@ object Link {
 
     fun updateMeta(m: Meta) {
         lastMeta = m
-        meta.value = m
+        _meta.value = m
         sendMeta()
     }
 
     fun sendMeta() {
         val m = lastMeta ?: return
-        sendS(Proto.obj(Proto.META).put("w", m.w).put("h", m.h).put("dw", m.dw).put("dh", m.dh))
+        sendS(Proto.obj(Proto.META).put("w", m.w).put("h", m.h).put("dw", m.dw).put("dh", m.dh).put("rev", m.rev))
     }
 
     fun captureEnded(reason: String) {
-        if (session.value == Session.IDLE) return
-        if (reason == Proto.R_LOCKED || reason == Proto.R_ROTATED) resumeSid = currentSid
-        sendS(Proto.obj(Proto.ENDED).put("reason", reason))
-        endLocal(reason)
-        if (reason == Proto.R_LOCKED || reason == Proto.R_ROTATED) LinkService.notifyInterrupted()
+        if (_session.value == Session.IDLE) return
+        if (reason == Proto.R_LOCKED) {
+            pauseLocal()
+            sendS(Proto.obj(Proto.ENDED).put("reason", reason))
+            LinkService.notifyInterrupted()
+        } else endSession(reason)
     }
+
+    private fun pauseLocal() {
+        resumeSid = currentSid
+        deadlines.pause()
+        closeVideo()
+        _frames.value = null
+        ink.tryEmit(InkEvent.Clear)
+        _session.value = Session.PAUSED
+        _recovering.value = false
+        videoRetry?.cancel(); videoRetry = null
+    }
+
+    fun canUseConsent(id: Long): Boolean = _session.value == Session.ACCEPTED && id == currentSid && deadlines.acceptsConsent(id)
 
     fun sendPerms() {
         val p = Perms.snapshot(App.app)
@@ -801,22 +932,24 @@ object Link {
     }
 
     fun openVideoSender(onOpen: () -> Unit) {
+        senderReady = onOpen
         closeVideo()
         val gen = ++videoGen
         video = relay!!.openVideo(
-            onOpen = { if (gen == videoGen) { videoLive = true; onOpen() } },
+            sid = currentSid,
+            onOpen = { if (gen == videoGen) { videoLive = true; onOpen(); recovered() } },
             onBytes = {},
-            onClosed = { _, _ -> if (gen == videoGen) videoLive = false },
-            onError = { if (gen == videoGen) videoLive = false },
+            onClosed = { _, _ -> videoLost(gen) },
+            onError = { videoLost(gen) },
         )
     }
 
     /** 发送一帧；发送队列积压超过 600KB 时丢弃这一帧（弱网时宁可少发也不堆积）。 */
-    fun sendFrame(jpeg: ByteArray): Boolean {
+    fun sendFrame(jpeg: ByteArray, capturedAt: Long = System.currentTimeMillis()): Boolean {
         val ws = video ?: return false
         if (ws.queueSize() > 600_000L) return false
         val no = frameCounter.getAndIncrement()
-        val ts = System.currentTimeMillis()
+        val ts = capturedAt
         val out = ByteArray(jpeg.size + 12)
         out[0] = (no ushr 24).toByte(); out[1] = (no ushr 16).toByte()
         out[2] = (no ushr 8).toByte(); out[3] = no.toByte()
@@ -828,16 +961,25 @@ object Link {
     // ------------------------------------------------------------- 公共
 
     private fun endLocal(reason: String) {
+        if (_session.value == Session.IDLE && currentSid == 0L) return
+        currentSid = 0
+        deadlines.clear()
+        _endedReason.value = reason
+        _session.value = Session.IDLE
         reqJob?.cancel(); reqJob = null
         acceptJob?.cancel(); acceptJob = null
         peerLostJob?.cancel(); peerLostJob = null
-        if (session.value != Session.IDLE) {
-            session.value = Session.IDLE
-            endedReason.value = reason
-        }
-        currentSid = 0
+        videoRetry?.cancel(); videoRetry = null
+        _recovering.value = false
         closeVideo()
-        if (isHelpee) LinkService.cancelRequest()
+        _frames.value = null; _meta.value = null; lastMeta = null
+        _rxFrames.value = 0; _frameAge.value = 0; _rtt.value = 0
+        ageEma = 0.0; govAt = 0; govBad = 0; govGood = 0; lastCaptureTs = 0
+        nextStroke.set(1); frameCounter.set(1)
+        ink.tryEmit(InkEvent.Clear)
+        LinkService.cancelRequest()
+        CaptureService.stopNow(reason)
+        if (isController) LinkService.stop(App.app)
     }
 
     fun closeVideo() {
@@ -855,7 +997,7 @@ object Link {
 
     /** 协助端关掉"上次结束原因"的提示条。 */
     fun dismissEnded() {
-        endedReason.value = null
+        _endedReason.value = null
     }
 
     private fun round4(v: Float): Double = Math.round(v * 10000.0) / 10000.0

@@ -9,6 +9,6 @@ class BootReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
         Link.setup(ctx)
-        if (Link.isHelpee && Link.prefs.paired) LinkService.start(ctx)
+        if (Link.isHelpee && Link.prefs.paired && Link.prefs.receiveEnabled) LinkService.start(ctx)
     }
 }

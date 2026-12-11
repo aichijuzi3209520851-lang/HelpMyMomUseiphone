@@ -27,26 +27,37 @@ class LinkService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACT_STOP) {
+            Link.setReceiving(false)
             stopSelf()
             return START_NOT_STICKY
         }
+        if (Link.isHelpee && (!Link.prefs.paired || !Link.prefs.receiveEnabled)) {
+            stopSelf(); return START_NOT_STICKY
+        }
         val n = statusNotification()
+        try {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(NOTIF_WAIT, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
             startForeground(NOTIF_WAIT, n)
+        }
+        } catch (e: Exception) {
+            finishStart(false); stopSelf(); return START_NOT_STICKY
         }
         running = true
         if (!held) {
             held = true
             Link.acquire()
         }
-        return START_STICKY
+        finishStart(true)
+        return if (Link.isHelpee) START_STICKY else START_NOT_STICKY
     }
 
     override fun onDestroy() {
         running = false
         instance = null
+        finishStart(false)
+        if (Link.isController && Link.session.value != Session.IDLE) Link.endSession(Proto.R_SERVICE)
         if (held) {
             held = false
             Link.release()
@@ -60,19 +71,27 @@ class LinkService : Service() {
 
     private fun statusNotification(): Notification {
         val open = PendingIntent.getActivity(
-            this, 15, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PI
+            this, 15, Intent(this, if (Link.isController && Link.session.value == Session.LIVE) AssistActivity::class.java else MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP), PI
         )
-        val stop = PendingIntent.getService(
-            this, 16, Intent(this, LinkService::class.java).setAction(ACT_STOP), PI
-        )
+        val stop = if (Link.isController) PendingIntent.getBroadcast(
+            this, 16, Intent(this, ActionReceiver::class.java).setAction(ACT_END)
+                .setData(android.net.Uri.parse("assist://end/${Link.sid}"))
+                .putExtra("sid", Link.sid), PI
+        ) else PendingIntent.getService(this, 16, Intent(this, LinkService::class.java).setAction(ACT_STOP), PI)
         return NotificationCompat.Builder(this, App.CH_STATUS)
             .setSmallIcon(R.drawable.ic_stat_assist)
-            .setContentTitle("远程协助已就绪")
-            .setContentText("对方发起协助时，这里会弹出提示")
+            .setContentTitle(if (Link.isController) "正在协助 ${Link.peerName.value}" else "接收协助已开启")
+            .setContentText(if (Link.recovering.value) "正在恢复连接" else when (Link.session.value) {
+                Session.REQUESTED -> "等待对方同意"
+                Session.ACCEPTED -> "等待投屏授权"
+                Session.LIVE -> "协助进行中，点此返回"
+                Session.PAUSED -> "共享已暂停，等待重新授权"
+                Session.IDLE -> "对方发起协助时，这里会弹出提示"
+            })
             .setOngoing(true)
             .setSilent(true)
             .setContentIntent(open)
-            .addAction(0, "停止服务", stop)
+            .addAction(0, if (Link.isController) "结束协助" else "停止接收协助", stop)
             .build()
     }
 
@@ -93,9 +112,28 @@ class LinkService : Service() {
         @Volatile
         private var instance: LinkService? = null
 
-        fun start(ctx: Context) {
-            runCatching { ContextCompat.startForegroundService(ctx, Intent(ctx, LinkService::class.java)) }
-                .onFailure { Logx.e("svc", "启动失败", it) }
+        private val starts = mutableListOf<(Boolean) -> Unit>()
+        private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+
+        private fun finishStart(ok: Boolean) {
+            val callbacks = starts.toList(); starts.clear(); callbacks.forEach { it(ok) }
+        }
+
+        fun startSession(ctx: Context, done: (Boolean) -> Unit) {
+            if (running) { done(true); return }
+            if (starts.isNotEmpty()) return
+            starts.add(done)
+            if (!start(ctx)) finishStart(false)
+            handler.postDelayed({ if (!running) finishStart(false) }, 5000)
+        }
+
+        fun refresh() {
+            instance?.let { if (running) it.nm().notify(NOTIF_WAIT, it.statusNotification()) }
+        }
+
+        fun start(ctx: Context): Boolean {
+            return runCatching { ContextCompat.startForegroundService(ctx, Intent(ctx, LinkService::class.java)) }
+                .onFailure { Logx.e("svc", "启动失败", it) }.isSuccess
         }
 
         fun stop(ctx: Context) {
@@ -104,6 +142,7 @@ class LinkService : Service() {
 
         fun cancelRequest() {
             instance?.nm()?.cancel(NOTIF_REQ)
+            instance?.nm()?.cancel(NOTIF_INFO)
         }
 
         /**
@@ -117,11 +156,15 @@ class LinkService : Service() {
                 s, 11,
                 Intent(s, CaptureActivity::class.java)
                     .setAction(CaptureActivity.ACTION_ACCEPT)
+                    .setData(android.net.Uri.parse("assist://accept/${Link.sid}"))
+                    .putExtra("sid", Link.sid)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 PI,
             )
             val decline = PendingIntent.getBroadcast(
-                s, 12, Intent(s, ActionReceiver::class.java).setAction(ACT_DECLINE), PI
+                s, 12, Intent(s, ActionReceiver::class.java).setAction(ACT_DECLINE)
+                    .setData(android.net.Uri.parse("assist://decline/${Link.sid}"))
+                    .putExtra("sid", Link.sid), PI
             )
             val n = NotificationCompat.Builder(s, App.CH_LINK)
                 .setSmallIcon(R.drawable.ic_stat_assist)
@@ -129,7 +172,7 @@ class LinkService : Service() {
                 .setContentText("点“同意”后会再弹出一个框，再点“开始”")
                 .setStyle(NotificationCompat.BigTextStyle().bigText("点“同意”后会再弹出一个框，再点“开始”就可以。"))
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
-                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                 .setDefaults(Notification.DEFAULT_ALL)
                 .setAutoCancel(true)
                 .setTimeoutAfter(Link.REQ_TIMEOUT_MS)
@@ -147,6 +190,8 @@ class LinkService : Service() {
                 s, 13,
                 Intent(s, CaptureActivity::class.java)
                     .setAction(CaptureActivity.ACTION_RESUME)
+                    .setData(android.net.Uri.parse("assist://resume/${Link.sid}"))
+                    .putExtra("sid", Link.sid)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 PI,
             )
@@ -155,7 +200,7 @@ class LinkService : Service() {
                 .setContentTitle("刚才的协助中断了")
                 .setContentText("点这里继续，再点一次“开始”就能接着帮你")
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
-                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                 .setDefaults(Notification.DEFAULT_ALL)
                 .setAutoCancel(true)
                 .setContentIntent(resume)

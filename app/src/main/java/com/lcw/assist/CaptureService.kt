@@ -98,6 +98,7 @@ class CaptureService : Service() {
     override fun onCreate() {
         super.onCreate()
         Link.setup(this)
+        instance = this
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -107,7 +108,7 @@ class CaptureService : Service() {
         }
         if (projection != null) return START_NOT_STICKY
         // 只有在"已同意"状态下才允许开始抓屏（请求可能已经超时或被取消）
-        if (Link.session.value != Session.ACCEPTED) {
+        if (!Link.canUseConsent(intent?.getLongExtra("sid", 0) ?: 0)) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -124,6 +125,7 @@ class CaptureService : Service() {
 
     override fun onDestroy() {
         stopCapture(Proto.R_USER)
+        instance = null
         super.onDestroy()
     }
 
@@ -148,7 +150,9 @@ class CaptureService : Service() {
             this, 21, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), pi
         )
         val end = PendingIntent.getBroadcast(
-            this, 22, Intent(this, ActionReceiver::class.java).setAction(LinkService.ACT_END), pi
+            this, 22, Intent(this, ActionReceiver::class.java).setAction(LinkService.ACT_END)
+                .setData(android.net.Uri.parse("assist://capture/end/${Link.sid}"))
+                .putExtra("sid", Link.sid), pi
         )
         val n = NotificationCompat.Builder(this, App.CH_STATUS)
             .setSmallIcon(R.drawable.ic_stat_assist)
@@ -515,14 +519,19 @@ class CaptureService : Service() {
     }
 
     companion object {
+        private var instance: CaptureService? = null
+        val active: Boolean get() = instance?.let { it.projection != null && !it.stopping } == true
+        fun stopNow(reason: String) { instance?.stopCapture(reason) }
+
         const val ACT_STOP = "com.lcw.assist.action.STOP_CAPTURE"
         private const val EXTRA_CODE = "code"
         private const val EXTRA_DATA = "data"
         private const val NOTIF = 1004
         private const val CAPTURE_LONG_EDGE = 1180
 
-        fun start(ctx: Context, code: Int, data: Intent) {
+        fun start(ctx: Context, code: Int, data: Intent, sid: Long) {
             val i = Intent(ctx, CaptureService::class.java)
+                .putExtra("sid", sid)
                 .putExtra(EXTRA_CODE, code)
                 .putExtra(EXTRA_DATA, data)
             ContextCompat.startForegroundService(ctx, i)

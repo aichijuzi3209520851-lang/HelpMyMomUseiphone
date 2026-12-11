@@ -92,18 +92,7 @@ class AssistActivity : ComponentActivity() {
         Link.release()
     }
 
-    override fun onDestroy() {
-        super.onDestroy()
-        if (!isFinishingByBack) Link.endSession()
-    }
 
-    private var isFinishingByBack = false
-
-    override fun onBackPressed() {
-        // 返回键 = 退到主界面，协助继续在后台；从主界面可以重新进来
-        isFinishingByBack = true
-        super.onBackPressed()
-    }
 }
 
 private class LocalStroke(val id: Long, val tool: String, val color: Color) {

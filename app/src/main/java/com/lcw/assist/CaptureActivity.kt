@@ -15,9 +15,11 @@ import android.widget.Toast
 class CaptureActivity : Activity() {
 
     private var launched = false
+    private var consentSid = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        consentSid = savedInstanceState?.getLong("sid") ?: intent.getLongExtra("sid", 0)
         launched = savedInstanceState?.getBoolean(KEY_LAUNCHED) == true
         if (launched) return
         launched = true
@@ -26,11 +28,14 @@ class CaptureActivity : Activity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (launched) return
         setIntent(intent)
+        consentSid = intent.getLongExtra("sid", 0)
         start()
     }
 
     private fun start() {
+        if (consentSid == 0L || consentSid != Link.sid) { finish(); return }
         var ok = true
         when (intent?.action) {
             ACTION_ACCEPT -> Link.accept()
@@ -48,6 +53,7 @@ class CaptureActivity : Activity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean(KEY_LAUNCHED, launched)
+        outState.putLong("sid", consentSid)
     }
 
     private fun launchConsent() {
@@ -70,8 +76,10 @@ class CaptureActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode != REQ) return
+        if (!Link.canUseConsent(consentSid)) { finish(); return }
         if (resultCode == RESULT_OK && data != null) {
-            CaptureService.start(this, resultCode, data)
+            runCatching { CaptureService.start(this, resultCode, data, consentSid) }
+                .onFailure { Link.endSession(Proto.R_SERVICE) }
         } else {
             Link.captureEnded(Proto.R_DENIED)
         }

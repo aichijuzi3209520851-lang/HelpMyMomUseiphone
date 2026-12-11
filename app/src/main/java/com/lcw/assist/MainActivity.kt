@@ -107,7 +107,7 @@ class MainActivity : ComponentActivity() {
         // 返回键：已选角色时退回角色选择；被协助端在协助中按返回则提示
         onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (Link.prefs.role != null) {
+                if (Link.prefs.role != null && !Link.prefs.paired) {
                     if (Link.session.value == Session.LIVE && Link.isHelpee) {
                         Link.emitToast("协助中，屏幕右边的 ✕ 可以结束")
                     } else {
@@ -125,7 +125,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        if (Link.isHelpee && Link.prefs.paired) LinkService.start(this)
+        if (Link.isHelpee && Link.prefs.paired && Link.prefs.receiveEnabled) LinkService.start(this)
         Link.acquire()
     }
 
@@ -150,7 +150,7 @@ fun Root() {
 
     // 配对完成后立刻拉起常驻前台服务：之后对方随时能发起协助，不依赖本页面开着
     LaunchedEffect(role, paired) {
-        if (role == "helpee" && paired) LinkService.start(ctx)
+        if (role == "helpee" && paired && Link.prefs.receiveEnabled) LinkService.start(ctx)
     }
     LaunchedEffect(Unit) { Link.toast.collect { tip = it } }
     LaunchedEffect(tip) {
@@ -198,8 +198,7 @@ fun Root() {
                 TopBar(
                     title = if (role == "controller") "我去帮助对方" else "我需要对方帮助",
                     onBack = {
-                        Link.prefs.role = null
-                        role = null
+                        if (!paired) { Link.prefs.role = null; role = null } else (ctx as? android.app.Activity)?.finish()
                     },
                     onSettings = { showSettings = true },
                 )
@@ -210,7 +209,7 @@ fun Root() {
                         onPick = { r ->
                             Link.prefs.role = r
                             role = r
-                            if (r == "helpee") LinkService.start(ctx)
+
                         },
                         onSettings = { showSettings = true },
                     )
@@ -891,7 +890,7 @@ private fun FlowSteps(session: Session) {
         Session.IDLE -> 0
         Session.REQUESTED -> 1
         Session.ACCEPTED -> 1
-        Session.LIVE -> 2
+        Session.LIVE, Session.PAUSED -> 2
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         StepPill("1", "发起", current > 0 || session != Session.IDLE, current == 0 && session != Session.IDLE, Modifier.weight(1f))
@@ -1010,6 +1009,7 @@ private fun ControllerHome(onSettings: () -> Unit) {
                         Text("等待对方同意…（60 秒）", fontSize = 16.sp, modifier = Modifier.weight(1f))
                         OutlinedButton(onClick = { Link.endSession() }, shape = Ui.ChipShape) { Text("取消") }
                     }
+                    Session.PAUSED -> { Text("对方共享已暂停，等待解锁后重新授权", fontSize = 18.sp); OutlinedButton(onClick = { Link.endSession() }) { Text("结束协助") } }
                     Session.ACCEPTED -> Row(verticalAlignment = Alignment.CenterVertically) {
                         CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Ui.Primary)
                         Spacer(Modifier.width(10.dp))

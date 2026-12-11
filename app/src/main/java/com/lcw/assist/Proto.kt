@@ -7,6 +7,16 @@ import org.json.JSONObject
  * 服务端只转发不解释；字段名集中在这里定义，两端保持一致。
  */
 object Proto {
+    const val VERSION = 2
+    const val STATE_SYNC = "state_sync"
+    const val R_REQUEST_TIMEOUT = "request_timeout"
+    const val R_CONSENT_TIMEOUT = "consent_timeout"
+    const val R_RECOVERY_TIMEOUT = "recovery_timeout"
+    const val R_INCOMPATIBLE = "incompatible"
+    const val R_PERMISSION = "permission_lost"
+    const val R_SERVICE = "service_error"
+    const val R_RESUME_EXPIRED = "resume_expired"
+    const val R_BUSY = "busy"
     const val T = "t"
 
     // ---- 服务端下发 ----

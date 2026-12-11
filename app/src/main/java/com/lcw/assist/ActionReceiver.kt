@@ -8,6 +8,7 @@ import android.content.Intent
 class ActionReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         Link.setup(ctx)
+        if (intent.getLongExtra("sid", 0L) == 0L || intent.getLongExtra("sid", 0L) != Link.sid) return
         when (intent.action) {
             LinkService.ACT_DECLINE -> Link.decline()
             LinkService.ACT_END -> {

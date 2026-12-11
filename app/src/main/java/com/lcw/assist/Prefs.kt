@@ -19,7 +19,7 @@ class Prefs(context: Context) {
     /** "controller"（我去帮助对方）/ "helpee"（我需要对方帮助）/ 未选择时为 null。 */
     var role: String?
         get() = sp.getString("role", null)
-        set(v) = sp.edit().putString("role", v).apply()
+        set(v) { if (!paired || v == role) sp.edit().putString("role", v).apply() }
 
     var token: String?
         get() = sp.getString("token", null)
@@ -47,10 +47,22 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("ink_persist", false)
         set(v) = sp.edit().putBoolean("ink_persist", v).apply()
 
+    var receiveEnabled: Boolean
+        get() = sp.getBoolean("receive_enabled", paired && role == "helpee")
+        set(v) = sp.edit().putBoolean("receive_enabled", v).apply()
+
+    /** 仅允许用服务端令牌对应身份修复旧数据。 */
+    fun restoreRole(role: String) {
+        require(role == "helpee" || role == "controller")
+        sp.edit().putString("role", role).apply()
+    }
+
     val paired: Boolean get() = !token.isNullOrEmpty()
 
-    fun savePairing(token: String, selfId: String, peerId: String, peerName: String) {
+    fun savePairing(token: String, selfId: String, peerId: String, peerName: String, role: String) {
         sp.edit()
+            .putString("role", role)
+            .putBoolean("receive_enabled", role == "helpee")
             .putString("token", token)
             .putString("self_id", selfId)
             .putString("peer_id", peerId)
