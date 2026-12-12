@@ -1,5 +1,10 @@
 package com.lcw.assist
 
+enum class WaitPhase { REQUEST, CONSENT, RECOVERY, PAUSED }
+data class SessionTiming(val sid: Long, val phase: WaitPhase, val deadlineElapsedMs: Long) {
+    fun remainingSeconds(now: Long): Long = ((deadlineElapsedMs - now).coerceAtLeast(0) + 999) / 1000
+}
+
 /** 单调时钟预算。同一阶段重复信令不延长期限，网络恢复不改变请求或授权期限。 */
 class SessionDeadlines(private val now: () -> Long) {
     private var sid = 0L
@@ -7,6 +12,12 @@ class SessionDeadlines(private val now: () -> Long) {
     private var consent = 0L
     private var recovery = 0L
     private var paused = 0L
+
+    /** 返回最早到期的有效预算，展示重连不会遮住更早的请求或授权超时。 */
+    fun snapshot(): SessionTiming? = listOf(
+        WaitPhase.REQUEST to request, WaitPhase.CONSENT to consent,
+        WaitPhase.RECOVERY to recovery, WaitPhase.PAUSED to paused,
+    ).filter { it.second != 0L }.minByOrNull { it.second }?.let { SessionTiming(sid, it.first, it.second) }
 
     fun request(id: Long): Boolean {
         if (id <= 0 || (sid != 0L && sid != id)) return false

@@ -7,6 +7,27 @@ class SessionDeadlinesTest {
     private var time = 100L
     private fun clock() = SessionDeadlines { time }
 
+    @Test fun presentationSnapshotKeepsOriginalBudgetAndUsesCeilingSeconds() {
+        val d = clock(); d.request(8)
+        val first = d.snapshot()!!
+        assertEquals(8L, first.sid); assertEquals(WaitPhase.REQUEST, first.phase)
+        time += 59_001
+        assertEquals(1L, first.remainingSeconds(time))
+        d.request(8); d.recovering()
+        assertEquals(first, d.snapshot())
+        time += 999; assertEquals(0L, first.remainingSeconds(time))
+        d.clear(); assertNull(d.snapshot())
+    }
+
+    @Test fun snapshotTracksConsentPauseAndRecoveryWithoutExtendingThem() {
+        val d = clock(); d.request(3); d.consent(3)
+        assertEquals(WaitPhase.CONSENT, d.snapshot()!!.phase)
+        d.live(); assertNull(d.snapshot())
+        d.recovering(); val recovery = d.snapshot()
+        time += 15_000; d.recovering(); assertEquals(recovery, d.snapshot())
+        d.recovered(); d.pause(); assertEquals(WaitPhase.PAUSED, d.snapshot()!!.phase)
+    }
+
     @Test fun repeatedRequestDoesNotExtendDeadline() {
         val d = clock(); assertTrue(d.request(1)); time += 59_000
         assertTrue(d.request(1)); assertFalse(d.request(2)); time += 1000

@@ -166,6 +166,8 @@ object Link {
     val profileRevision = _profileRevision.asStateFlow()
     val sid: Long get() = currentSid
     private var deadlines = SessionDeadlines { SystemClock.elapsedRealtime() }
+    private val _timing = MutableStateFlow<SessionTiming?>(null)
+    val timing = _timing.asStateFlow()
     val connection get() = _connection.asStateFlow()
     private val _connection = MutableStateFlow(ConnectionState.DISCONNECTED)
     val recovering get() = _recovering.asStateFlow()
@@ -649,6 +651,7 @@ object Link {
     private fun startRecovery() {
         if (_session.value == Session.IDLE || _session.value == Session.PAUSED) return
         deadlines.recovering()
+        _timing.value = deadlines.snapshot()
         _recovering.value = true
         if (_session.value == Session.LIVE) retryVideo()
     }
@@ -661,6 +664,7 @@ object Link {
             else sendMeta()
         }
         deadlines.recovered()
+        _timing.value = deadlines.snapshot()
         _recovering.value = false
         videoRetry?.cancel(); videoRetry = null
     }
@@ -727,6 +731,7 @@ object Link {
         _session.value = Session.REQUESTED
         sendS(Proto.obj(Proto.REQ))
         deadlines.request(currentSid)
+        _timing.value = deadlines.snapshot()
         LinkService.refresh()
     }
 
@@ -812,6 +817,7 @@ object Link {
         if (sid == currentSid && _session.value in listOf(Session.ACCEPTED, Session.LIVE)) {
             if (_session.value != Session.LIVE) {
                 deadlines.live()
+                _timing.value = deadlines.snapshot()
                 _session.value = Session.LIVE
                 LinkService.refresh()
                 openVideoReceiver()
@@ -914,6 +920,7 @@ object Link {
                 currentSid = sid
                 _session.value = Session.REQUESTED
                 deadlines.request(sid)
+                _timing.value = deadlines.snapshot()
                 if (!requestUiVisible) LinkService.notifyRequest()
             }
             Session.PAUSED -> Unit
@@ -953,6 +960,7 @@ object Link {
     /** 同意后 90 秒内没有完成投屏授权就取消，避免授权窗一直挂着。 */
     private fun startAcceptTimeout() {
         deadlines.consent(currentSid)
+        _timing.value = deadlines.snapshot()
         LinkService.refresh()
     }
 
@@ -976,6 +984,7 @@ object Link {
     fun captureStarted(m: Meta) {
         if (_session.value != Session.ACCEPTED || !deadlines.acceptsConsent(currentSid)) return
         deadlines.live()
+        _timing.value = deadlines.snapshot()
         lastMeta = m.copy(frameFloor = frameCounter.get().toInt())
         _meta.value = lastMeta
         acceptJob?.cancel()
@@ -1011,6 +1020,7 @@ object Link {
     private fun pauseLocal() {
         resumeSid = currentSid
         deadlines.pause()
+        _timing.value = deadlines.snapshot()
         closeVideo()
         _frames.value = null
         applyInk(InkEvent.Clear)
@@ -1074,6 +1084,7 @@ object Link {
         }
         currentSid = 0
         deadlines.clear()
+        _timing.value = deadlines.snapshot()
         _endedReason.value = reason
         _session.value = Session.IDLE
         reqJob?.cancel(); reqJob = null
