@@ -17,7 +17,6 @@ import android.os.SystemClock
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
@@ -34,7 +33,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -48,7 +46,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -62,7 +59,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lcw.assist.ui.AssistDialog
@@ -73,10 +69,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.contentDescription
+import com.lcw.assist.ui.ViewModeButton
 import com.lcw.assist.ui.PriorityToolbar
 import com.lcw.assist.ui.ToolOptions
-import com.lcw.assist.ui.SpringFeedback
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -169,10 +165,12 @@ fun LiveScreen(onEnd: () -> Unit) {
     Column(Modifier.fillMaxSize().background(Ui.LiveBg).systemBarsPadding()) {
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text(when { recovering -> "画面已暂停，正在重连"; session == Session.PAUSED -> "对方共享已暂停"; bitmap == null -> "等待画面"; age > 450 -> "网络较慢"; else -> "连接正常" }, color = Color.White, fontSize = 18.sp)
-
+                Text(when { recovering -> "画面已暂停，正在重连"; session == Session.PAUSED -> "对方共享已暂停"; bitmap == null -> "等待画面"; age > 450 -> "网络较慢"; else -> "连接正常" }, color = Color.White, fontSize = 16.sp)
             }
-            MiniChip("结束协助") { showEnd = true }
+            ViewModeButton(full) { full = !full }
+            androidx.compose.material3.TextButton({ showEnd = true }, Modifier.heightIn(min = 48.dp).semantics { contentDescription = "结束协助" }) {
+                Text("结束", color = Color(0xFFFFB4A9), fontSize = 20.sp)
+            }
         }
         val bmp = bitmap
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -232,14 +230,11 @@ fun LiveScreen(onEnd: () -> Unit) {
                 }
             }
         }
-        if (full) Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.Center) {
-            MiniChip("显示工具") { full = false }
-        } else Column(Modifier.fillMaxWidth().padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (!full) Column(Modifier.fillMaxWidth().padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             PriorityToolbar(tool, snapshot.persist, readyToDraw && !showEnd, snapshot.strokes.isNotEmpty(),
                 onTool = { tool = it },
                 onUndo = { snapshot.strokes.lastOrNull()?.let { Link.sendUndo(it.id) } },
                 onClear = { Link.sendClear() }, onMore = { showTools = true })
-            MiniChip("全屏查看") { full = true }
         }
     }
     if (showTools && visible) {
@@ -255,28 +250,6 @@ fun LiveScreen(onEnd: () -> Unit) {
 
     if (showEnd) AssistDialog(title = "结束协助？", text = "结束后双方停止共享并清除标记。", confirm = "结束协助", danger = true,
         onConfirm = { Link.endSession(); onEnd() }, onDismiss = { showEnd = false })
-}
-
-@Composable
-private fun MiniChip(text: String, selected: Boolean = false, onClick: () -> Unit) {
-    Box(
-        Modifier
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) Ui.Primary else Ui.DockChip)
-            .clickable(onClick = onClick)
-            .semantics { this.selected = selected }
-            .padding(horizontal = 12.dp, vertical = 8.dp)
-    ) {
-        SpringFeedback(text) {
-            Text(
-                text,
-                color = Color.White,
-                fontSize = 20.sp,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            )
-        }
-    }
 }
 
 private fun inkColor(name: String): Color =

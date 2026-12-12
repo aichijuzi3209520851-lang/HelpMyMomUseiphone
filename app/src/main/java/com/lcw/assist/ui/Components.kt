@@ -1,5 +1,6 @@
 package com.lcw.assist.ui
 
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -32,6 +33,11 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.PlainTooltip
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
+import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -45,6 +51,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.lifecycle.Lifecycle
@@ -85,7 +92,7 @@ import androidx.compose.ui.unit.sp
 // ---------------------------------------------------------------------- 矢量图标
 
 /** 图标语义。全部用 Canvas 画，不依赖 material-icons 包。 */
-enum class Glyph { Chevron, Check, Cross, Shield, Server, Help, Bolt, Link, Bell }
+enum class Glyph { Chevron, Check, Cross, Shield, Server, Help, Bolt, Link, Bell, Settings, Person, Phone }
 
 @Composable
 fun GlyphIcon(kind: Glyph, tint: Color, modifier: Modifier = Modifier) {
@@ -132,8 +139,34 @@ fun GlyphIcon(kind: Glyph, tint: Color, modifier: Modifier = Modifier) {
             }
             Glyph.Help -> {
                 drawCircle(tint, w * 0.39f, center, style = Stroke(sw))
-                drawLine(tint, Offset(w * 0.50f, h * 0.35f), Offset(w * 0.50f, h * 0.56f), sw, StrokeCap.Round)
-                drawCircle(tint, sw * 0.68f, Offset(w * 0.50f, h * 0.68f))
+                val question = Path().apply {
+                    moveTo(w * 0.37f, h * 0.37f)
+                    cubicTo(w * 0.37f, h * 0.22f, w * 0.66f, h * 0.24f, w * 0.63f, h * 0.40f)
+                    cubicTo(w * 0.61f, h * 0.49f, w * 0.50f, h * 0.47f, w * 0.50f, h * 0.57f)
+                }
+                drawPath(question, tint, style = Stroke(sw * 0.8f, cap = StrokeCap.Round))
+                drawCircle(tint, sw * 0.48f, Offset(w * 0.50f, h * 0.72f))
+            }
+            Glyph.Settings -> {
+                val gear = Path()
+                repeat(48) { i ->
+                    val angle = i * Math.PI * 2 / 48
+                    val radius = w * if (i % 6 in 1..4) 0.44f else 0.34f
+                    val x = w / 2 + kotlin.math.cos(angle).toFloat() * radius
+                    val y = h / 2 + kotlin.math.sin(angle).toFloat() * radius
+                    if (i == 0) gear.moveTo(x, y) else gear.lineTo(x, y)
+                }
+                gear.close()
+                drawPath(gear, tint, style = Stroke(sw * 0.7f, join = StrokeJoin.Round))
+                drawCircle(tint, w * 0.14f, center, style = Stroke(sw * 0.7f))
+            }
+            Glyph.Person -> {
+                drawCircle(tint, w * 0.16f, Offset(w / 2, h * 0.28f), style = Stroke(sw * 0.8f))
+                drawArc(tint, 180f, 180f, false, Offset(w * 0.18f, h * 0.53f), Size(w * 0.64f, h * 0.66f), style = Stroke(sw * 0.8f, cap = StrokeCap.Round))
+            }
+            Glyph.Phone -> {
+                drawRoundRect(tint, Offset(w * 0.23f, h * 0.08f), Size(w * 0.54f, h * 0.84f), CornerRadius(w * 0.09f), style = Stroke(sw * 0.8f))
+                drawLine(tint, Offset(w * 0.44f, h * 0.78f), Offset(w * 0.56f, h * 0.78f), sw * 0.8f, StrokeCap.Round)
             }
             Glyph.Bolt -> {
                 val p = Path().apply {
@@ -164,6 +197,47 @@ fun GlyphIcon(kind: Glyph, tint: Color, modifier: Modifier = Modifier) {
                 drawLine(tint, Offset(w * 0.16f, h * 0.70f), Offset(w * 0.84f, h * 0.70f), sw, StrokeCap.Round)
                 drawCircle(tint, w * 0.075f, Offset(w * 0.50f, h * 0.83f))
             }
+        }
+    }
+}
+
+/** 常见图标保持固定 48dp 热区；长按提示和读屏名称补足无文字入口。 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun GlyphButton(kind: Glyph, label: String, onClick: () -> Unit) {
+    TooltipBox(positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+        tooltip = { PlainTooltip { Text(label) } }, state = rememberTooltipState()) {
+        IconButton(onClick, Modifier.size(48.dp).semantics { contentDescription = label }) {
+            GlyphIcon(kind, Ui.TextPrimary, Modifier.size(24.dp))
+        }
+    }
+}
+
+@Composable
+fun PeerHeader(name: String, controller: Boolean) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        GlyphBadge(Glyph.Person, Ui.Secondary, box = 48.dp, icon = 28.dp)
+        Column(Modifier.weight(1f)) {
+            Text(name, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Ui.TextPrimary)
+            Text(if (controller) "我要帮助的家人" else "可以帮助我的家人", fontSize = 14.sp, color = Ui.TextSecondary)
+        }
+    }
+}
+
+/** 帮助按需出现；日常页面不持续展示操作说明。 */
+@Composable
+fun ContextHelp(text: String, title: String = "使用帮助") {
+    var open by rememberSaveable { mutableStateOf(false) }
+    TextButton({ open = true }, Modifier.heightIn(min = 48.dp)) {
+        GlyphIcon(Glyph.Help, Ui.TextSecondary, Modifier.size(20.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(title, fontSize = 16.sp, color = Ui.TextSecondary)
+    }
+    if (open) AssistSheet(title, onDismiss = { open = false }) {
+        Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())) {
+            Text(text, fontSize = 18.sp, lineHeight = 28.sp, color = Ui.TextPrimary)
+            ActionButton("知道了", { open = false }, Modifier.fillMaxWidth().padding(top = 20.dp))
         }
     }
 }
@@ -372,15 +446,17 @@ fun StatusCard(status: AssistanceStatus, modifier: Modifier = Modifier) {
                     StatusTone.Ready -> Glyph.Check
                     StatusTone.Waiting -> Glyph.Link
                     StatusTone.Attention -> Glyph.Help
-                    StatusTone.Sharing -> Glyph.Bolt
-                }, tint, box = 48.dp, icon = 26.dp)
+                    StatusTone.Sharing -> Glyph.Phone
+                }, tint, box = 40.dp, icon = 24.dp)
             }
-            Text(status.title, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = tint,
-                modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite })
-        }
-        Spacer(Modifier.height(12.dp))
-        AnimatedContent(status.detail, label = "statusDetail") { detail ->
-            Text(detail, fontSize = 18.sp, lineHeight = 27.sp, color = Ui.TextPrimary)
+            Column(Modifier.weight(1f)) {
+                Text(status.title, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = tint,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                AnimatedContent(status.detail, label = "statusDetail") { detail ->
+                    if (detail.isNotBlank()) Text(detail, fontSize = 16.sp, lineHeight = 24.sp, color = Ui.TextPrimary,
+                        modifier = Modifier.padding(top = 4.dp))
+                }
+            }
         }
     }
 }
@@ -391,31 +467,30 @@ fun SetupSteps(controller: Boolean, paired: Boolean, notifications: Boolean = fa
         else listOf("配对家人", "开启通知", "开启悬浮窗", "准备完成")
     val done = if (controller) when { !paired -> 0; !notifications -> 2; !ready -> 3; else -> 4 }
         else when { !paired -> 0; !notifications -> 1; !overlay -> 2; !ready -> 3; else -> 4 }
-    AssistCard {
-        Text("首次设置", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Ui.TextPrimary)
-        labels.forEachIndexed { index, label ->
-            val completed = index < done
-            val tint by animateColorAsState(if (completed) Ui.GreenText else if (index == done) Ui.PrimaryDark else Ui.TextSecondary, label = "stepColor")
-            Row(Modifier.fillMaxWidth().padding(top = 12.dp).semantics(mergeDescendants = true) {
-                stateDescription = if (completed) "已完成" else if (index == done) "当前步骤" else "尚未完成"
-            }, verticalAlignment = Alignment.CenterVertically) {
+    Column(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {
+        stateDescription = "首次设置，已完成 $done 项，共 4 项"
+    }, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            labels.forEachIndexed { index, _ ->
+                val completed = index < done
+                val tint by animateColorAsState(if (completed) Ui.GreenText else if (index == done) Ui.PrimaryDark else Ui.TextSecondary, label = "stepColor")
                 SpringFeedback(completed) {
-                    Box(Modifier.size(30.dp).clip(CircleShape).background(tint.copy(alpha = 0.12f)), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(28.dp).clip(CircleShape).background(tint.copy(alpha = 0.12f)), contentAlignment = Alignment.Center) {
                         if (completed) GlyphIcon(Glyph.Check, tint, Modifier.size(18.dp))
-                        else Text("${index + 1}", fontSize = 16.sp, color = tint)
+                        else if (index == done) Box(Modifier.size(10.dp).clip(CircleShape).background(tint))
+                        else Box(Modifier.size(8.dp).border(1.5.dp, tint, CircleShape))
                     }
                 }
-                Spacer(Modifier.width(12.dp))
-                Text(label, color = tint, fontSize = 18.sp)
-            }
-            if (index < labels.lastIndex) {
-                val progress by animateFloatAsState(if (completed) 1f else 0f, spring(dampingRatio = 0.7f), label = "stepLine")
-                Canvas(Modifier.padding(start = 14.dp).width(2.dp).height(10.dp)) {
-                    drawLine(Ui.Border, Offset(size.width / 2, 0f), Offset(size.width / 2, size.height), size.width)
-                    drawLine(Ui.GreenText, Offset(size.width / 2, 0f), Offset(size.width / 2, size.height * progress), size.width)
+                if (index < labels.lastIndex) {
+                    val progress by animateFloatAsState(if (completed) 1f else 0f, spring(dampingRatio = 0.7f), label = "stepLine")
+                    Canvas(Modifier.weight(1f).padding(horizontal = 6.dp).height(2.dp)) {
+                        drawLine(Ui.Border, Offset.Zero, Offset(size.width, 0f), size.height)
+                        drawLine(Ui.GreenText, Offset.Zero, Offset(size.width * progress, 0f), size.height)
+                    }
                 }
             }
         }
+        Text(if (done == 4) "准备完成" else "${done + 1}/4 · ${labels[done]}", fontSize = 16.sp, color = Ui.TextSecondary)
     }
 }
 
@@ -436,12 +511,7 @@ fun CopyDoneButton(label: String, enabled: Boolean = true, copy: () -> Unit) {
 fun ReceiveControl(checked: Boolean, onChange: (Boolean) -> Unit) {
     AssistCard {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("接收协助", fontSize = 20.sp, color = Ui.TextPrimary)
-                AnimatedContent(checked, label = "receiveState") { enabled ->
-                    Text(if (enabled) "已开启，准备情况见上方" else "已关闭，需要时再打开", fontSize = 14.sp, color = Ui.TextSecondary)
-                }
-            }
+            Text("接收协助", fontSize = 20.sp, color = Ui.TextPrimary, modifier = Modifier.weight(1f))
             Switch(checked, onChange, modifier = Modifier.semantics { stateDescription = if (checked) "接收已开启" else "接收已关闭" },
                 thumbContent = { SpringFeedback(checked) { GlyphIcon(if (checked) Glyph.Check else Glyph.Cross, Ui.TextPrimary, Modifier.size(16.dp)) } })
         }
@@ -457,7 +527,7 @@ fun ExpandableSection(title: String, summary: String, content: @Composable () ->
             .semantics { stateDescription = if (expanded) "已展开" else "已收起" }) {
             Column(Modifier.weight(1f)) {
                 Text(title, fontSize = 20.sp, color = Ui.TextPrimary, fontWeight = FontWeight.Bold)
-                Text(summary, fontSize = 14.sp, color = Ui.TextSecondary)
+                if (summary.isNotBlank()) Text(summary, fontSize = 14.sp, color = Ui.TextSecondary)
             }
             GlyphIcon(Glyph.Chevron, Ui.PrimaryDark, Modifier.size(22.dp).graphicsLayer { rotationZ = angle })
         }
@@ -469,10 +539,10 @@ fun ExpandableSection(title: String, summary: String, content: @Composable () ->
 @Composable
 private fun HomeReadyPreview() = AssistTheme {
     Column(Modifier.background(Ui.Bg).padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Text("允许家人帮助我", fontSize = 24.sp, color = Ui.TextPrimary)
-        StatusCard(AssistanceStatus("已准备好接收协助", "家人发起请求后，点击同意并完成系统授权。", StatusTone.Ready))
+        PeerHeader("家人", controller = false)
+        StatusCard(AssistanceStatus("已准备好", "", StatusTone.Ready))
         ReceiveControl(true, {})
-        ActionButton("设置与帮助", {}, Modifier.fillMaxWidth(), outlined = true)
+        ContextHelp("收到家人请求后，点击同意，再完成系统共享授权。")
     }
 }
 
@@ -545,16 +615,9 @@ fun NoticeBar(
         Text(text, fontSize = 14.sp, color = fg, lineHeight = 19.sp, modifier = Modifier.weight(1f))
         if (action != null && onAction != null) {
             Spacer(Modifier.width(10.dp))
-            Text(
-                action,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
-                color = fg,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(onClick = onAction)
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-            )
+            TextButton(onAction, Modifier.heightIn(min = 48.dp)) {
+                Text(action, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = fg)
+            }
         }
     }
 }

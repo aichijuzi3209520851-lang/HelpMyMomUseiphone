@@ -109,7 +109,7 @@ fun SettingsScreen(onBack: () -> Unit, onReplayGuide: () -> Unit) {
                 .padding(horizontal = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            ConnectionCard(connected)
+            if (!connected) NoticeBar("本机尚未连接", tone = Tone.Warn, action = "重连", onAction = { Link.reconnect() })
             operationError?.let { NoticeBar(it, tone = Tone.Danger) }
 
             SectionHeader("日常设置")
@@ -119,11 +119,11 @@ fun SettingsScreen(onBack: () -> Unit, onReplayGuide: () -> Unit) {
             }
             AssistCard(padding = 6.dp) {
                 SettingRow(
-                    glyph = Glyph.Help,
+                    glyph = Glyph.Person,
                     title = "当前身份",
                     subtitle = when (role) {
-                        "controller" -> "我去帮助对方"
-                        "helpee" -> "我需要对方帮助"
+                        "controller" -> "帮助家人"
+                        "helpee" -> "请家人帮忙"
                         else -> "还没选"
                     } + if (paired) " · 解除配对后可改" else " · 返回首页选择",
                     tint = Ui.Secondary,
@@ -131,19 +131,17 @@ fun SettingsScreen(onBack: () -> Unit, onReplayGuide: () -> Unit) {
 
             }
 
-            SectionHeader("引导与帮助")
             AssistCard(padding = 6.dp) {
                 SettingRow(
-                    glyph = Glyph.Shield,
-                    title = "重看新手引导",
-                    subtitle = "了解用途与首次设置步骤",
+                    glyph = Glyph.Help,
+                    title = "使用帮助",
                     tint = Ui.Primary,
                     onClick = onReplayGuide,
                 )
 
             }
 
-            ExpandableSection("后台运行建议", "省电和自启动可能影响后台连接，点击查看设置步骤") {
+            ExpandableSection("电池与后台", "") {
                 AssistCard {
                     Text("应用只能检查电池优化，不能确认厂商自启动开关是否已开启。", fontSize = 18.sp)
                     ActionButton("查看电池优化", { ctx.startActivity(Perms.intentFor(ctx, "battery")) }, Modifier.fillMaxWidth(), outlined = true)
@@ -152,7 +150,8 @@ fun SettingsScreen(onBack: () -> Unit, onReplayGuide: () -> Unit) {
                     ActionButton("打开应用详情", { ctx.startActivity(Perms.intentFor(ctx, "details")) }, Modifier.fillMaxWidth(), outlined = true)
                 }
             }
-            ExpandableSection("诊断", if (connected) "服务器已连接 · 查看数据、复制信息和导出日志" else "服务器未连接 · 查看数据和导出日志") {
+            ExpandableSection("连接诊断", if (connected) "连接正常" else "尚未连接") {
+                ConnectionCard(connected)
                 AssistCard {
                     val session by Link.session.collectAsState()
                     val connection by Link.connection.collectAsState()
@@ -165,32 +164,33 @@ fun SettingsScreen(onBack: () -> Unit, onReplayGuide: () -> Unit) {
                     ActionButton("导出运行日志", { Logx.share(ctx) }, Modifier.fillMaxWidth(), outlined = true)
                 }
             }
-            ExpandableSection("高级设置", "服务器、解除配对、清空本机数据") {
+            ExpandableSection("高级设置", "") {
                 Text("已配对时须先解除配对才能更换服务器。连接受内置证书与公钥固定约束，不能直接连接任意自建服务器。", fontSize = 14.sp, color = Ui.TextSecondary)
                 ServerEditor()
                 if (paired) ActionButton(if (unpairing) "正在解除配对…" else "解除配对", { confirmUnpair = true }, Modifier.fillMaxWidth(), enabled = !unpairing, outlined = true)
                 ActionButton("清空本机数据", { confirmClear = true }, Modifier.fillMaxWidth(), enabled = !unpairing, danger = true)
             }
-            SectionHeader("关于")
-            AssistCard {
-                Text(
-                    "远程协助 v" + BuildConfig.VERSION_NAME,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = Ui.TextPrimary,
-                )
-                Spacer(Modifier.height(8.dp))
-                Bullet("共享画面与标注通过加密连接经中转服务器传输")
-                Bullet("服务端不存储画面和笔迹；本机会保存有界诊断日志")
-                Bullet("常驻服务仅用于保持与对方的连接")
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    "包名：" + ctx.packageName,
-                    fontSize = 14.sp,
-                    color = Ui.TextTertiary,
-                )
-            }
+            ExpandableSection("关于", "v" + BuildConfig.VERSION_NAME) {
+                AssistCard {
+                    Text(
+                        "远程协助 v" + BuildConfig.VERSION_NAME,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Ui.TextPrimary,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Bullet("共享画面与标注通过加密连接经中转服务器传输")
+                    Bullet("服务端不存储画面和笔迹；本机会保存有界诊断日志")
+                    Bullet("常驻服务仅用于保持与对方的连接")
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "包名：" + ctx.packageName,
+                        fontSize = 14.sp,
+                        color = Ui.TextTertiary,
+                    )
+                }
 
+            }
             Spacer(Modifier.height(20.dp))
         }
     }

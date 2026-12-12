@@ -198,7 +198,7 @@ fun ProgressRing(done: Int, total: Int, modifier: Modifier = Modifier, size: Dp 
 }
 
 /** 工具图标（矢量，无资源依赖）。 */
-enum class ToolKind { Pen, Circle, Arrow, Tap, Undo, Clear, Pin, Gauge, Back }
+enum class ToolKind { Pen, Circle, Arrow, Tap, Undo, Clear, Pin, Gauge, Back, More, Palette, Fullscreen, Collapse }
 
 @Composable
 fun ToolIcon(kind: ToolKind, color: Color, modifier: Modifier = Modifier) {
@@ -231,8 +231,24 @@ fun ToolIcon(kind: ToolKind, color: Color, modifier: Modifier = Modifier) {
                 drawLine(color, Offset(w * 0.34f, h * 0.18f), Offset(w * 0.36f, h * 0.42f), sw, StrokeCap.Round)
             }
             ToolKind.Clear -> {
-                drawLine(color, Offset(w * 0.26f, h * 0.26f), Offset(w * 0.74f, h * 0.74f), sw, StrokeCap.Round)
-                drawLine(color, Offset(w * 0.74f, h * 0.26f), Offset(w * 0.26f, h * 0.74f), sw, StrokeCap.Round)
+                drawLine(color, Offset(w * 0.2f, h * 0.25f), Offset(w * 0.8f, h * 0.25f), sw, StrokeCap.Round)
+                drawLine(color, Offset(w * 0.4f, h * 0.12f), Offset(w * 0.6f, h * 0.12f), sw, StrokeCap.Round)
+                drawRoundRect(color, Offset(w * 0.29f, h * 0.33f), androidx.compose.ui.geometry.Size(w * 0.42f, h * 0.52f),
+                    androidx.compose.ui.geometry.CornerRadius(w * 0.05f), style = Stroke(sw * 0.85f))
+            }
+            ToolKind.More -> repeat(3) { i -> drawCircle(color, w * 0.065f, Offset(w * (0.22f + i * 0.28f), h / 2)) }
+            ToolKind.Palette -> {
+                drawCircle(color, w * 0.36f, center, style = Stroke(sw * 0.8f))
+                listOf(Offset(w * 0.35f, h * 0.36f), Offset(w * 0.58f, h * 0.3f), Offset(w * 0.68f, h * 0.53f)).forEach { drawCircle(color, sw * 0.55f, it) }
+            }
+            ToolKind.Fullscreen, ToolKind.Collapse -> {
+                for (x in listOf(-1f, 1f)) for (y in listOf(-1f, 1f)) {
+                    val outer = if (kind == ToolKind.Fullscreen) 0.34f else 0.12f
+                    val inner = if (kind == ToolKind.Fullscreen) 0.13f else 0.34f
+                    val corner = Offset(w * (0.5f + x * outer), h * (0.5f + y * outer))
+                    drawLine(color, corner, Offset(w * (0.5f + x * inner), corner.y), sw * 0.85f, StrokeCap.Round)
+                    drawLine(color, corner, Offset(corner.x, h * (0.5f + y * inner)), sw * 0.85f, StrokeCap.Round)
+                }
             }
             ToolKind.Back -> {
                 drawLine(color, Offset(w * 0.68f, h * 0.20f), Offset(w * 0.32f, h * 0.50f), sw, StrokeCap.Round)

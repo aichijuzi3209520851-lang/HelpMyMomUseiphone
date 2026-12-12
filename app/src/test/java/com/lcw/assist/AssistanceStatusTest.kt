@@ -20,7 +20,7 @@ class AssistanceStatusTest {
     }
     @Test fun consentPauseAndSharingHaveSeparateInstructions() {
         val consent = assistanceStatus(Session.ACCEPTED, ConnectionState.CONNECTED, false, true, false, "家人")
-        assertTrue(consent.detail.contains("系统提示"))
+        assertTrue(consent.detail.contains("系统弹窗"))
         val paused = assistanceStatus(Session.PAUSED, ConnectionState.CONNECTED, false, true, true, "家人")
         assertTrue(paused.detail.contains("解锁"))
         assertEquals(StatusTone.Sharing, assistanceStatus(Session.LIVE, ConnectionState.CONNECTED, false, true, false, "家人").tone)

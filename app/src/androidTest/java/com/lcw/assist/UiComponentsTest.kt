@@ -34,10 +34,28 @@ class UiComponentsTest {
         for (w in listOf(320, 360, 600)) for (font in listOf(1f, 1.5f, 2f)) {
             compose.runOnIdle { width = w; scale = font; opened = false }
             compose.onNodeWithText("指示点").assertIsDisplayed()
-            compose.onNodeWithText("撤销").assertIsDisplayed()
-            compose.onNodeWithText("更多").assertIsDisplayed().performClick()
+            compose.onNodeWithContentDescription("撤销").assertIsDisplayed()
+            val current = compose.onNodeWithContentDescription("指示点").fetchSemanticsNode().boundsInRoot
+            val undo = compose.onNodeWithContentDescription("撤销").fetchSemanticsNode().boundsInRoot
+            assertEquals("常用工具保持同一行", current.center.y, undo.center.y, 1f)
+            compose.onNodeWithContentDescription("更多工具").assertIsDisplayed().performClick()
             compose.runOnIdle { assertTrue(opened) }
         }
+    }
+
+    @Test fun familiarSettingsIconHasAccessibleNameAndHelpAppearsOnlyOnDemand() {
+        var settingsOpened = false
+        compose.setContent { AssistTheme { Column {
+            GlyphButton(Glyph.Settings, "设置") { settingsOpened = true }
+            ContextHelp("两台手机先配对，再请求共享。")
+        } } }
+        compose.onNodeWithText("两台手机先配对，再请求共享。").assertDoesNotExist()
+        compose.onNodeWithContentDescription("设置").assertHasClickAction().performClick()
+        compose.runOnIdle { assertTrue(settingsOpened) }
+        compose.onNodeWithText("使用帮助").performClick()
+        compose.onNodeWithText("两台手机先配对，再请求共享。").assertIsDisplayed()
+        compose.onNodeWithText("知道了").performClick()
+        compose.onNodeWithText("两台手机先配对，再请求共享。").assertDoesNotExist()
     }
 
     @Test fun copyFeedbackOnlyFollowsSuccessfulWriteAndCanRetry() {

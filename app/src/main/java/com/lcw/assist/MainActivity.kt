@@ -110,6 +110,9 @@ import com.lcw.assist.ui.CopyDoneButton
 import com.lcw.assist.ui.SetupSteps
 import com.lcw.assist.ui.SpringFeedback
 import com.lcw.assist.ui.StatusCard
+import com.lcw.assist.ui.ContextHelp
+import com.lcw.assist.ui.PeerHeader
+import com.lcw.assist.ui.GlyphButton
 import com.lcw.assist.ui.ReceiveControl
 import com.lcw.assist.ui.NoticeBar
 import com.lcw.assist.ui.Tone
@@ -155,9 +158,6 @@ class MainActivity : ComponentActivity() {
         Link.release()
     }
 }
-
-@Composable
-private fun cardColors() = CardDefaults.cardColors(containerColor = Ui.Card)
 
 @Composable
 fun Root() {
@@ -223,7 +223,7 @@ fun Root() {
         Column(Modifier.fillMaxSize()) {
             if (canGoBack) {
                 TopBar(
-                    title = if (role == "controller") "我去帮助对方" else "我需要对方帮助",
+                    title = if (role == "controller") "帮助家人" else "请家人帮忙",
                     onBack = {
                         if (!paired) { Link.prefs.role = null; role = null } else (ctx as? android.app.Activity)?.finish()
                     },
@@ -241,10 +241,10 @@ fun Root() {
                         },
                         onSettings = { showSettings = true },
                     )
-                    !paired -> if (Link.isController) ClaimScreen { showSettings = true }
-                    else PairScreen { showSettings = true }
-                    Link.isController -> ControllerHome(onSettings = { showSettings = true }, setup = setupActive, onSetupDone = { setupActive = false })
-                    else -> HelpeeHome(onSettings = { showSettings = true }, setup = setupActive, onSetupDone = { setupActive = false })
+                    !paired -> if (Link.isController) ClaimScreen()
+                    else PairScreen()
+                    Link.isController -> ControllerHome(setup = setupActive, onSetupDone = { setupActive = false })
+                    else -> HelpeeHome(setup = setupActive, onSetupDone = { setupActive = false })
                 }
             }
         }
@@ -282,21 +282,7 @@ private fun TopBar(title: String, onBack: () -> Unit, onSettings: () -> Unit) {
             color = Ui.TextPrimary,
             modifier = Modifier.weight(1f),
         )
-        // 设置入口常驻右上角：原来藏在页面底部的「服务器设置」，多数人找不到
-        Box(
-            Modifier
-                .size(48.dp)
-                .clip(CircleShape)
-                .clickable(onClick = onSettings)
-                .semantics { contentDescription = "设置" },
-            contentAlignment = Alignment.Center,
-        ) {
-            com.lcw.assist.ui.GlyphIcon(
-                com.lcw.assist.ui.Glyph.Server,
-                Ui.TextSecondary,
-                Modifier.size(21.dp),
-            )
-        }
+        GlyphButton(com.lcw.assist.ui.Glyph.Settings, "设置", onSettings)
     }
 }
 
@@ -344,34 +330,19 @@ private fun RoleScreen(onPick: (String) -> Unit, onSettings: () -> Unit) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
     ) {
-        // 顶部只有设置入口：服务器地址不再藏在页面底部的折叠块里
-        Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Spacer(Modifier.weight(1f))
-            Row(
-                Modifier
-                    .clip(RoundedCornerShape(50))
-                    .clickable(onClick = onSettings)
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                com.lcw.assist.ui.GlyphIcon(com.lcw.assist.ui.Glyph.Server, Ui.TextSecondary, Modifier.size(16.dp))
-                Spacer(Modifier.width(5.dp))
-                Text("设置", fontSize = 14.sp, color = Ui.TextSecondary)
-            }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            GlyphButton(com.lcw.assist.ui.Glyph.Settings, "设置", onSettings)
         }
-        Spacer(Modifier.height(20.dp))
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-            AppMark()
-            Spacer(Modifier.height(16.dp))
-            Text("远程协助", fontSize = 32.sp, fontWeight = FontWeight.Bold, color = Ui.TextPrimary)
-            Spacer(Modifier.height(6.dp))
-            Text("帮家里人在手机上画圈、指点操作", fontSize = 15.sp, color = Ui.TextSecondary)
+            AppMark(64.dp)
+            Spacer(Modifier.height(12.dp))
+            Text("远程协助", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Ui.TextPrimary)
         }
-        Spacer(Modifier.height(32.dp))
-        com.lcw.assist.ui.SectionHeader("选一个角色", hint = "两边都装，一边选一个")
+        Spacer(Modifier.height(28.dp))
+
         RoleCard(
-            title = "我去帮助对方",
-            sub = "看对方的屏幕，画圈指点",
+            title = "帮助家人",
+            sub = "看屏指点",
             primary = true,
             onClick = { onPick("controller") },
         ) {
@@ -384,34 +355,15 @@ private fun RoleScreen(onPick: (String) -> Unit, onSettings: () -> Unit) {
         }
         Spacer(Modifier.height(14.dp))
         RoleCard(
-            title = "我需要对方帮助",
-            sub = "让对方看到我的屏幕",
+            title = "请家人帮忙",
+            sub = "共享我的屏幕",
             primary = false,
             onClick = { onPick("helpee") },
         ) {
-            Canvas(Modifier.size(24.dp)) {
-                val d = this.size
-                drawCircle(Color.White, d.minDimension * 0.34f, center,
-                    style = androidx.compose.ui.graphics.drawscope.Stroke(d.width * 0.12f))
-                drawCircle(Color.White, d.minDimension * 0.10f)
-            }
+            com.lcw.assist.ui.GlyphIcon(com.lcw.assist.ui.Glyph.Phone, Color.White, Modifier.size(28.dp))
         }
         Spacer(Modifier.height(22.dp))
-        // 服务器与配对管理收进「设置」，这里只留一个指路牌
-        com.lcw.assist.ui.NoticeBar(
-            "服务器地址、配对、导出日志都在「设置」里",
-            tone = com.lcw.assist.ui.Tone.Info,
-            action = "去设置",
-            onAction = onSettings,
-        )
-        Spacer(Modifier.height(20.dp))
-        Text(
-            "v" + BuildConfig.VERSION_NAME + " · 画面与笔迹经加密连接转发",
-            fontSize = 14.sp,
-            color = Ui.TextTertiary,
-            modifier = Modifier.fillMaxWidth(),
-            textAlign = TextAlign.Center,
-        )
+        ContextHelp("两台手机都安装本应用。\n\n需要帮助的一方选择“请家人帮忙”，把配对码告诉家人；家人选择“帮助家人”，输入配对码。")
         Spacer(Modifier.height(20.dp))
     }
 }
@@ -434,12 +386,12 @@ private fun RoleCard(
         colors = CardDefaults.cardColors(containerColor = bg),
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 24.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 18.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
-                Text(title, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                Text(sub, fontSize = 14.sp, color = Color.White.copy(alpha = 0.85f),
+                Text(title, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                Text(sub, fontSize = 14.sp, lineHeight = 20.sp, color = Color.White.copy(alpha = 0.85f),
                     modifier = Modifier.padding(top = 4.dp))
             }
             Box(
@@ -496,7 +448,7 @@ private fun DigitBoxes(
 // ---------------------------------------------------------------------- 配对（被协助端出示）
 
 @Composable
-private fun PairScreen(onSettings: () -> Unit) {
+private fun PairScreen() {
     val ctx = LocalContext.current
     var code by remember { mutableStateOf("") }
     var err by remember { mutableStateOf<String?>(null) }
@@ -524,35 +476,20 @@ private fun PairScreen(onSettings: () -> Unit) {
         Spacer(Modifier.height(20.dp))
         SetupSteps(controller = false, paired = false)
         Spacer(Modifier.height(20.dp))
-        Text("把这 6 个数字告诉对方", fontSize = 25.sp, fontWeight = FontWeight.Bold, color = Ui.TextPrimary)
+        Text("告诉家人配对码", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Ui.TextPrimary)
         Spacer(Modifier.height(26.dp))
-        Card(shape = Ui.CardShape, colors = cardColors(), border = BorderStroke(1.dp, Ui.Border)) {
-            Column(
-                Modifier.padding(horizontal = 22.dp, vertical = 26.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                DigitBoxes(code, Ui.Primary, Modifier.semantics { contentDescription = "配对码 $code" })
-            }
-        }
+        DigitBoxes(code, Ui.PrimaryDark, Modifier.semantics { contentDescription = "配对码 $code" })
         Spacer(Modifier.height(24.dp))
-        Text(
-            "对方在自己的手机上打开“远程协助”，选“我去帮助对方”，输入这 6 个数字。",
-            fontSize = 16.sp,
-            textAlign = TextAlign.Center,
-            color = Ui.TextSecondary,
-            lineHeight = 24.sp,
-        )
-        Spacer(Modifier.height(28.dp))
         val e = err
         if (e != null) {
             Text("出错了：$e", color = Ui.Red, fontSize = 16.sp)
             Spacer(Modifier.height(14.dp))
-            Button(onClick = { retry++ }, shape = Ui.ChipShape) { Text("重新获取", fontSize = 17.sp) }
+            ActionButton("重新获取配对码", { retry++ }, Modifier.fillMaxWidth())
         } else {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 AnimatedDots()
                 Spacer(Modifier.width(10.dp))
-                Text("等待对方输入 · 剩余 ${remaining / 60}分${remaining % 60}秒", fontSize = 16.sp, color = Ui.Primary)
+                Text("等待输入 · ${remaining / 60}分${remaining % 60}秒", fontSize = 16.sp, color = Ui.PrimaryDark)
             }
             Spacer(Modifier.height(14.dp))
             CopyDoneButton("复制配对码", enabled = code.length == 6) {
@@ -561,13 +498,14 @@ private fun PairScreen(onSettings: () -> Unit) {
             }
 
         }
+        ContextHelp("家人在自己的手机上选择“帮助家人”，输入这 6 位配对码。\n\n配对码过期后，点击重新获取即可。", "家人如何配对？")
     }
 }
 
 // ---------------------------------------------------------------------- 配对（协助端输入）
 
 @Composable
-private fun ClaimScreen(onSettings: () -> Unit) {
+private fun ClaimScreen() {
     val ctx = LocalContext.current
     var code by remember { mutableStateOf("") }
     var err by remember { mutableStateOf<String?>(null) }
@@ -600,7 +538,7 @@ private fun ClaimScreen(onSettings: () -> Unit) {
         Spacer(Modifier.height(20.dp))
         SetupSteps(controller = true, paired = false)
         Spacer(Modifier.height(20.dp))
-        Text("输入对方手机上的 6 位数字", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Ui.TextPrimary)
+        Text("输入配对码", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Ui.TextPrimary)
         Spacer(Modifier.height(26.dp))
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             // 真实输入框铺满整行：长按任何位置都能呼出系统的粘贴菜单
@@ -621,7 +559,7 @@ private fun ClaimScreen(onSettings: () -> Unit) {
         }
         Spacer(Modifier.height(10.dp))
         Text(
-            "数字在对方手机“远程协助”首页显示；输满 6 位会自动配对",
+            "填满 6 位即配对",
             fontSize = 14.sp,
             color = Ui.TextTertiary,
         )
@@ -639,7 +577,7 @@ private fun ClaimScreen(onSettings: () -> Unit) {
                     }
                 },
                 shape = Ui.ChipShape,
-            ) { Text("从剪贴板粘贴", fontSize = 15.sp) }
+            ) { Text("粘贴", fontSize = 18.sp) }
         }
         val e = err
         if (e != null) {
@@ -647,21 +585,11 @@ private fun ClaimScreen(onSettings: () -> Unit) {
             Text(e, color = Ui.Red, fontSize = 15.sp)
         }
         Spacer(Modifier.height(26.dp))
-        if (busy) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                CircularProgressIndicator(Modifier.size(24.dp))
-                Text("正在确认配对结果", fontSize = 18.sp)
-            }
-        }
+        if (busy) CircularProgressIndicator(Modifier.size(24.dp).padding(bottom = 4.dp))
         ActionButton(if (busy) "正在配对…" else "配对", { submit() },
             enabled = code.length == 6 && !busy, modifier = Modifier.fillMaxWidth())
         Spacer(Modifier.height(18.dp))
-        com.lcw.assist.ui.NoticeBar(
-            "配对前确认两台手机填的是同一个服务器地址",
-            tone = com.lcw.assist.ui.Tone.Warn,
-            action = "去设置",
-            onAction = onSettings,
-        )
+        ContextHelp("让家人在自己的手机上选择“请家人帮忙”，然后把页面上的配对码告诉你。\n\n配对失败时可修改数字重试；如修改过服务器，请在设置中确认两台手机的地址一致。", "配对码在哪里？")
         Spacer(Modifier.height(10.dp))
     }
 }
@@ -719,7 +647,6 @@ private fun NotificationSetup(perms: Perms) {
     val ctx = LocalContext.current
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { Link.sendPerms() }
     if (!perms.notif) {
-        Text("开启通知，协助时可以从通知返回或立即结束。", fontSize = 18.sp, color = Ui.TextPrimary)
         Button(onClick = {
             if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
                 launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -741,17 +668,13 @@ private fun SessionWait(timing: SessionTiming?) {
     LaunchedEffect(timing, visible) { while (visible && timing != null) { now = android.os.SystemClock.elapsedRealtime(); delay(250) } }
     if (timing != null) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         if (visible && timing.phase != WaitPhase.PAUSED) CircularProgressIndicator(Modifier.size(24.dp))
-        val phase = when (timing.phase) {
-            WaitPhase.REQUEST -> "等待同意"; WaitPhase.CONSENT -> "等待授权"
-            WaitPhase.RECOVERY -> "连接恢复"; WaitPhase.PAUSED -> "等待继续"
-        }
         // 不设置 liveRegion，避免读屏每秒播报。
-        Text("$phase · 剩余 ${timing.remainingSeconds(now)} 秒", fontSize = 18.sp, color = Ui.TextSecondary)
+        Text("剩余 ${timing.remainingSeconds(now)} 秒", fontSize = 16.sp, color = Ui.TextSecondary)
     }
 }
 
 @Composable
-private fun HelpeeHome(onSettings: () -> Unit, setup: Boolean, onSetupDone: () -> Unit) {
+private fun HelpeeHome(setup: Boolean, onSetupDone: () -> Unit) {
     val ctx = LocalContext.current
     val connection by Link.connection.collectAsState()
     val peer by Link.peerName.collectAsState()
@@ -764,14 +687,14 @@ private fun HelpeeHome(onSettings: () -> Unit, setup: Boolean, onSetupDone: () -
     val ready = receiving && connection == ConnectionState.CONNECTED && perms.service && perms.notif && perms.overlay
     val name = peer.ifEmpty { "已配对的家人" }
     val issue = when {
-        !perms.notif -> "请开启通知，以便接收请求和立即结束协助。"
-        !perms.overlay -> "请开启悬浮窗，才能看到家人画的标记。"
-        !receiving -> "接收已关闭，需要帮助时打开下面的开关。"
-        !perms.service -> "接收服务尚未启动，请点击重新启动接收。"
+        !perms.notif -> "开启通知才能接收请求"
+        !perms.overlay -> "开启悬浮窗才能显示家人的标记"
+        !receiving -> "打开下方接收开关即可"
+        !perms.service -> "接收服务未启动，请重试"
         else -> null
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Text("允许 $name 帮助我", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Ui.TextPrimary)
+        PeerHeader(name, controller = false)
         StatusCard(assistanceStatus(session, connection, recovering, ready, false, name, issue))
         SessionWait(timing)
         when (session) {
@@ -779,7 +702,7 @@ private fun HelpeeHome(onSettings: () -> Unit, setup: Boolean, onSetupDone: () -
                 ActionButton("同意共享屏幕", { ctx.startActivity(Intent(ctx, CaptureActivity::class.java).setAction(CaptureActivity.ACTION_ACCEPT).putExtra("sid", Link.sid)) }, Modifier.fillMaxWidth())
                 ActionButton("暂不接受", { Link.decline() }, Modifier.fillMaxWidth(), outlined = true)
             }
-            Session.PAUSED -> ActionButton("继续共享并重新授权", { ctx.startActivity(Intent(ctx, CaptureActivity::class.java).setAction(CaptureActivity.ACTION_RESUME).putExtra("sid", Link.sid)) }, Modifier.fillMaxWidth())
+            Session.PAUSED -> ActionButton("继续共享", { ctx.startActivity(Intent(ctx, CaptureActivity::class.java).setAction(CaptureActivity.ACTION_RESUME).putExtra("sid", Link.sid)) }, Modifier.fillMaxWidth())
             else -> Unit
         }
         if (session in listOf(Session.LIVE, Session.ACCEPTED, Session.PAUSED)) {
@@ -797,12 +720,12 @@ private fun HelpeeHome(onSettings: () -> Unit, setup: Boolean, onSetupDone: () -
             if (perms.notif && perms.overlay) ActionButton("完成设置", onSetupDone, Modifier.fillMaxWidth())
         }
         if (session == Session.IDLE && reason != null) NoticeBar(reasonText(reason!!), tone = Tone.Info)
-        ActionButton("设置与帮助", onSettings, Modifier.fillMaxWidth(), outlined = true)
+        ContextHelp("收到家人请求后，点击同意并完成系统共享授权。手机仍由你自己操作，随时可以结束。\n\n涉及密码或支付时，请先停止共享。")
     }
 }
 
 @Composable
-private fun ControllerHome(onSettings: () -> Unit, setup: Boolean, onSetupDone: () -> Unit) {
+private fun ControllerHome(setup: Boolean, onSetupDone: () -> Unit) {
     val ctx = LocalContext.current
     val connection by Link.connection.collectAsState()
     val online by Link.peerOnline.collectAsState()
@@ -827,13 +750,13 @@ private fun ControllerHome(onSettings: () -> Unit, setup: Boolean, onSetupDone: 
     var confirmEnd by remember { mutableStateOf(false) }
     val name = peer.ifEmpty { "已配对的家人" }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Text("帮助 $name", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Ui.TextPrimary)
+        PeerHeader(name, controller = true)
         StatusCard(assistanceStatus(session, connection, recovering, unavailable == null, true, name, unavailable))
         NotificationSetup(perms)
         SessionWait(timing)
         when (session) {
             Session.IDLE -> {
-                ActionButton("请求协助", { Link.request() }, Modifier.fillMaxWidth(), enabled = unavailable == null)
+                ActionButton("开始帮助", { Link.request() }, Modifier.fillMaxWidth(), enabled = unavailable == null)
                 if (reason != null) NoticeBar(reasonText(reason!!))
             }
             Session.REQUESTED, Session.ACCEPTED -> ActionButton("取消请求", { Link.endSession() }, Modifier.fillMaxWidth(), outlined = true)
@@ -846,7 +769,7 @@ private fun ControllerHome(onSettings: () -> Unit, setup: Boolean, onSetupDone: 
             SetupSteps(true, true, perms.notif, ready = perms.notif && connection == ConnectionState.CONNECTED)
             if (perms.notif) ActionButton("完成设置", onSetupDone, Modifier.fillMaxWidth())
         }
-        ActionButton("设置与帮助", onSettings, Modifier.fillMaxWidth(), outlined = true)
+        ContextHelp("发起请求，等待家人同意并授权后就能看屏。你可以画圈和指示位置，手机由家人自己操作。\n\n切换应用后协助继续，可从通知返回。")
     }
     if (confirmEnd) AssistDialog(title = "结束协助？", text = "双方将停止共享并清除标记。", confirm = "结束协助", danger = true,
         onConfirm = { Link.endSession(); confirmEnd = false }, onDismiss = { confirmEnd = false })
@@ -856,7 +779,7 @@ private fun ControllerHome(onSettings: () -> Unit, setup: Boolean, onSetupDone: 
 @Composable
 private fun PairCodePreview() = AssistTheme {
     Column(Modifier.background(Ui.Bg).padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Text("输入对方手机上的 6 位数字", fontSize = 26.sp, color = Ui.TextPrimary)
+        Text("输入配对码", fontSize = 22.sp, color = Ui.TextPrimary)
         DigitBoxes("123", Ui.PrimaryDark, showCursor = true)
         ActionButton("配对", {}, Modifier.fillMaxWidth(), enabled = false)
         NoticeBar("配对码不对，或者已经过期", tone = Tone.Danger)
