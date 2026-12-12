@@ -1,0 +1,114 @@
+# App 在线更新
+
+当前候选版本：**v1.4.3 / versionCode 8**，2026-12-13。更新文件存放在既有服务器，源码继续保存在 GitHub。
+
+## 手机使用方法
+
+1. v1.4.1 及更早版本没有更新功能，先手动覆盖安装一次 `assist-v1.4.3-release.apk`，不要卸载旧 App。
+2. 两种身份都可打开「设置 → 应用更新」。启动 App、当前没有协助时也会自动检查版本；自动检查在同一进程内最多每 6 小时一次，重新启动进程后可再次检查。
+3. 发现新版会显示版本和更新内容。点击「下载更新」开始下载，页面显示百分比，可以取消、重试。不会自动下载 APK，使用移动网络会产生流量。
+4. 校验通过后点击「安装更新」。Android 8 及以上首次可能要求允许本应用「安装未知应用」，返回后进入系统安装确认。不同厂商系统可能还有额外确认。
+5. 在系统界面确认更新，然后重新打开 App。安装沿用原包名和签名，保留角色、配对及设置；不会恢复旧投屏授权。
+
+更新不是静默安装。拒绝权限、取消系统安装后可稍后再试；协助期间不弹更新提示，不能开始下载或安装。下载中发起协助不会触发自动安装，安装前再次检查会话状态。
+
+下载任务属于应用进程，跨页面、旋转、短暂后台不重建下载。系统终止进程后，未完成下载从头重试，不承诺后台保活或断点续传；完整缓存会重新校验后复用。系统清理缓存后可重新下载。
+
+## 实现与安全边界
+
+- `AppUpdates.kt`：更新状态、HTTPS 请求、限长解析、下载取消、缓存、APK 校验和安装 Intent。
+- `UpdateUi.kt`：设置卡片、新版提示、进度、错误重试和系统安装权限入口。
+- `MainActivity.onStart()`：空闲时触发自动检查。
+- `UpdateFileProvider`：不导出，仅临时授权系统读取 `cache/updates/`，不共享日志、偏好或其他应用文件。
+
+更新入口固定为 `https://8.130.152.212:443/assist/updates/`。配对服务器的高级地址不会改变更新来源，不发送配对令牌。沿用内置 CA 和公钥固定，拒绝重定向，不回退明文 HTTP。
+
+检查清单最长 64 KiB；APK 最大 128 MiB。连接超时 10 秒，版本检查总超时 15 秒，下载读取超时 20 秒、总超时 300 秒。失败有重试出口。
+
+下载后及安装前都核对：实际长度、SHA-256、APK 包名 `com.lcw.assist`、清单与 APK 的版本名及 versionCode、一致的已安装签名。只能更新到更高 versionCode；不同签名的自编译 Debug 包不能接受正式更新。安装最终由 Android 系统验证和确认。
+
+权限依据：[允许安装来源](https://developer.android.com/reference/android/content/pm/PackageManager#canRequestPackageInstalls())、[FileProvider](https://developer.android.com/reference/androidx/core/content/FileProvider)。
+
+## 服务器布局与清单
+
+```text
+/opt/assist/updates/
+├── latest.json
+└── assist-v1.4.3-release.apk
+```
+
+Nginx `location ^~ /assist/updates/` 直接读取该目录，关闭目录列表、发送 `Cache-Control: no-cache`。它优先于 `/assist` 中转反代，不需要 Python 接口、鉴权令牌或数据库迁移。目录 755、公开文件 644；禁止放置密钥、配置、数据库和测试画面。
+
+`latest.json` 格式：
+
+```json
+{
+  "versionCode": 8,
+  "versionName": "1.4.3",
+  "apk": "assist-v1.4.3-release.apk",
+  "sha256": "08fec44142084422ae9493c5879e0cd3bbecdd4f2c767e2dafc30015a674017f",
+  "size": 8752081,
+  "notes": "配对时不再弹出更新提示，修复取消下载后立即重试的进度显示。",
+  "minSdk": 24
+}
+```
+
+以上摘要和长度对应本次发布文件，重新构建后需要重新计算。`apk` 只能为同目录的 `.apk` 文件名，不接受绝对地址或路径。版本名长度 1–32，更新说明最多 4096 字符。下次发布同时提高 Gradle versionCode，并使清单与 APK 完全一致。
+
+## 发布下一版
+
+先完成构建、签名、测试和审批，再执行远程发布。不必运行重启中转的 `server/deploy.sh`。
+
+1. 用原正式签名构建 Release，记录 `aapt dump badging`、`apksigner verify --print-certs`、文件长度及 SHA-256；不要在仓库或服务器更新目录放签名私钥。
+2. 将 APK 和暂名为 `latest.json.pending` 的清单上传到本项目 staging。首次配置时备份现有 Nginx 站点；按仓库 `server/assist.conf` 添加更新路由，执行 `nginx -t` 成功后 reload。
+3. 把 APK 安装到公开目录，文件名带版本。再次核对服务器文件摘要。已交付版本的 APK 不覆盖，修复使用更高 versionCode。
+4. 保留上一份 `latest.json`，把新清单放到公开目录暂名 `latest.json.pending`，最后以同目录 `mv` 原子替换为 `latest.json`。先上传完整 APK，最后发布清单，避免用户下载到半文件。
+5. 用内置证书校验 HTTPS 请求，检查清单及完整 APK 摘要；用旧版 App 走完整在线安装，并检查配对数据保留、服务健康和原有协助流程。
+
+PowerShell 生成清单的示例（先把变量改为本次构建的版本）：
+
+```powershell
+$apk = Get-Item ./assist-v1.4.3-release.apk
+$manifest = [ordered]@{
+    versionCode = 8
+    versionName = '1.4.3'
+    apk = $apk.Name
+    sha256 = (Get-FileHash -LiteralPath $apk.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    size = $apk.Length
+    notes = '填写本次实际更新内容'
+    minSdk = 24
+}
+[IO.File]::WriteAllText(
+    (Join-Path (Get-Location) 'latest.json.pending'),
+    ($manifest | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
+```
+
+服务器本机验证示例：
+
+```bash
+curl --fail --cacert /etc/nginx/ssl/assist.crt \
+  https://8.130.152.212/assist/updates/latest.json
+curl --fail --cacert /etc/nginx/ssl/assist.crt \
+  https://8.130.152.212/assist/updates/assist-v1.4.3-release.apk | sha256sum
+curl --fail --cacert /etc/nginx/ssl/assist.crt \
+  https://8.130.152.212/assist/health
+```
+
+浏览器不一定信任项目内置 CA，不能以浏览器证书提示推断 App 更新失败，也不能为此关闭 TLS 校验。
+
+## 回滚与排障
+
+- 清单或 APK 发布错误：恢复上一份清单，保留仍可能被下载的旧文件。已经安装高 versionCode 的手机不会因服务器回滚而降级；客户端修复用更高 versionCode 发布。
+- 更新路径 404：核对 Nginx 路由已 reload、文件名与大小写、alias 末尾斜杠、目录/文件权限。中转健康正常不代表静态文件已发布。
+- 下载失败：检查网络与磁盘，重试；不能通过修改配对服务器地址选择其他更新源。
+- 大小、摘要、版本或签名不符：重新核对发布清单和实际 APK，保留失败证据，不允许跳过校验。
+- 无法安装：结束协助，允许该来源安装，确认系统存储空间与厂商安装提示；取消后可重新点击安装。
+- 如需撤销首次 Nginx 改动，恢复 `/opt/assist/backups/20261212-ota/assist.conf`，`nginx -t` 后 reload。无需恢复数据库、证书或重启中转。
+
+## 本轮验证
+
+API 37 模拟器通过现有服务器从正式 v1.4.2 在线升级到 v1.4.3，系统包管理器确认版本号 8，模拟配对身份、设备名、令牌和引导状态保留。双真机、长时间后台和跨网络性能仍待确认。
+
+2026-12-13 复核通过 Debug 与 Release 构建、Release Lint、25 项 JVM 测试和 17 项隔离中转测试。首次模拟器回归因重装后缺少通知及悬浮窗权限中止。配置测试设备通知权限并在系统界面允许悬浮窗后，10 项更新和 29 项协助测试通过。另行通过系统界面确认全屏投屏，连续旋转 10 次、收帧、标注及结束清理测试通过。该项使用模拟中转，未验证双真机传输性能。
+
+[双机使用指南](使用指南.txt) 包含首次安装后悬浮窗受限的处理方法。

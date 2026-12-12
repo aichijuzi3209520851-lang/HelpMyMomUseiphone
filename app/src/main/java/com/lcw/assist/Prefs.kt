@@ -9,13 +9,25 @@ class Prefs(context: Context) {
     private val sp: SharedPreferences =
         context.getSharedPreferences("assist", Context.MODE_PRIVATE)
 
+    init {
+        // 内置服务器只开放 443；覆盖安装后修正旧设置中的 433 等错误端口。
+        if (host == Config.DEFAULT_HOST && sp.getInt("port", Config.DEFAULT_PORT) != Config.DEFAULT_PORT) {
+            sp.edit { putInt("port", Config.DEFAULT_PORT) }
+        }
+    }
+
     var host: String
         get() = sp.getString("host", Config.DEFAULT_HOST) ?: Config.DEFAULT_HOST
-        set(v) { if (!paired) sp.edit { putString("host", v) } }
+        set(v) { if (!paired) sp.edit {
+            putString("host", v)
+            if (v == Config.DEFAULT_HOST) putInt("port", Config.DEFAULT_PORT)
+        } }
 
     var port: Int
         get() = sp.getInt("port", Config.DEFAULT_PORT)
-        set(v) { if (!paired && v != 80) sp.edit { putInt("port", v) } }
+        set(v) { if (!paired && v != 80) sp.edit {
+            putInt("port", if (host == Config.DEFAULT_HOST) Config.DEFAULT_PORT else v)
+        } }
 
     /** "controller"（我去帮助对方）/ "helpee"（我需要对方帮助）/ 未选择时为 null。 */
     var role: String?

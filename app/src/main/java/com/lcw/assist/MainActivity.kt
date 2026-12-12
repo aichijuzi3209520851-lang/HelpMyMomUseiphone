@@ -150,6 +150,7 @@ class MainActivity : ComponentActivity() {
         Link.setRequestUiVisible(true)
         if (Link.isHelpee && Link.prefs.paired && Link.prefs.receiveEnabled) LinkService.start(this)
         Link.acquire()
+        if (Link.session.value == Session.IDLE) AppUpdates.manager.check(automatic = true)
     }
 
     override fun onStop() {
@@ -164,12 +165,14 @@ fun Root() {
     val ctx = LocalContext.current
     var onboarded by remember { mutableStateOf(Link.prefs.onboarded) }
     var role by remember { mutableStateOf(Link.prefs.role) }
-    var showSettings by remember { mutableStateOf(false) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
     var setupActive by rememberSaveable { mutableStateOf(!Link.prefs.paired) }
     val paired by Link.paired.collectAsState()
     val profileRevision by Link.profileRevision.collectAsState()
     LaunchedEffect(profileRevision) { role = Link.prefs.role; onboarded = Link.prefs.onboarded }
     val session by Link.session.collectAsState()
+
+    AppUpdatePrompt(enabled = onboarded && !showSettings && (paired || role == null)) { showSettings = true }
 
     // 配对完成后立刻拉起常驻前台服务：之后对方随时能发起协助，不依赖本页面开着
     LaunchedEffect(role, paired) {
@@ -482,7 +485,7 @@ private fun PairScreen() {
         Spacer(Modifier.height(24.dp))
         val e = err
         if (e != null) {
-            Text("出错了：$e", color = Ui.Red, fontSize = 16.sp)
+            Text(e, color = Ui.Red, fontSize = 16.sp)
             Spacer(Modifier.height(14.dp))
             ActionButton("重新获取配对码", { retry++ }, Modifier.fillMaxWidth())
         } else {

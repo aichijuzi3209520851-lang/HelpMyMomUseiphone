@@ -1,11 +1,11 @@
 # v1.4 发布、升级与回滚
 
-此文是可审核步骤，本轮未执行线上操作。真机验收、Linux 隔离部署和性能指标未完成前，不把 APK 视为已发布版本。不得改动其他项目的 Python 环境、配置、数据库或服务。
+此文记录中转发布与回滚步骤。2026-12-12 已更新现有中转，并新增静态在线更新目录；客户端仍待双真机与性能验收。不得改动其他项目的 Python 环境、配置、数据库或服务。APK 更新发布单独见 [在线更新说明](APP_UPDATES.md)，无需重启中转。
 
 ## 发布前
 
 1. 对照 VALIDATION_V1_4.md 完成尚未通过的关卡；保留失败、实测帧率和 P95，不能降低目标后宣称通过。
-2. 确认本地 v1.3、v1.4 证书一致，APK 为 versionName 1.4 / versionCode 5。确认两端原配对可覆盖保留。
+2. 确认新旧 APK 证书一致，当前候选包为 versionName 1.4.2 / versionCode 7。确认两端原配对可覆盖保留。
 3. Linux 隔离主机创建独立 venv，按 `server/requirements.lock.txt` 安装并运行本地服务测试。目前锁定清单由 Windows Python 3.11 实测环境生成，Linux 安装与依赖平台适配尚待验证。
 4. 隔离中转同时接旧客户端验证原流程，并验证两端新客户端完整流程及混合版本明确阻止共享。
 5. 检查 TLS 证书与 App 内置 CA、公钥固定一致。不要生成新证书后直接替换现有证书；高级地址不是任意服务器支持。
@@ -43,6 +43,6 @@
 
 ## 操作记录模板
 
-记录执行人、时间、Git 提交、APK SHA-256、签名摘要、Linux/Python 版本、依赖安装结果、备份目录、旧解释器、新解释器、health、旧端回归、新端回归、失败详情和回滚结果。部署后才能填写“线上已发布”，当前不能填。
+记录执行人、时间、Git 提交、APK SHA-256、签名摘要、Linux/Python 版本、依赖安装结果、备份目录、旧解释器、新解释器、health、旧端回归、新端回归、失败详情和回滚结果。部署与验收结果分别填写，不能以服务在线代替真机验收通过。
 
 平台依据：[前台服务限制](https://developer.android.com/develop/background-work/services/fgs/changes)、[Android 12 悬浮触摸规则](https://developer.android.com/about/versions/12/behavior-changes-all#untrusted-touch-events)、[投屏尺寸回调](https://developer.android.com/reference/android/media/projection/MediaProjection.Callback)。前台服务由可见用户操作启动，不依赖悬浮权限从任意后台启动。

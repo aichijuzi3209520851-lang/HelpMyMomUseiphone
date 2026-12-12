@@ -5,6 +5,7 @@ import org.json.JSONObject
 
 /** 网络边界；业务测试可替换连接并驱动真实的 Link 状态转移。 */
 internal interface RelayTransport {
+    fun checkServer()
     fun pair(onCode: (String, Int) -> Unit, onDone: (JSONObject) -> Unit, onError: (String) -> Unit): WebSocket
     fun claim(code: String, name: String): JSONObject
     fun unpair(): JSONObject

@@ -405,6 +405,11 @@ object Link {
         }
     }
 
+    /** 未配对也能检查 HTTPS 服务；不创建配对或控制连接。 */
+    suspend fun checkServer() = withContext(Dispatchers.IO) {
+        relay!!.checkServer()
+    }
+
     @Synchronized
     private fun dropConnection() {
         connGen++

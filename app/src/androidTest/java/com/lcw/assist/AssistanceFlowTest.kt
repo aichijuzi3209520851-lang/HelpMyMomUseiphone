@@ -6,6 +6,7 @@ import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -92,6 +93,12 @@ class AssistanceFlowTest {
             ActionReceiver().onReceive(context,Intent().setAction(LinkService.ACT_END).putExtra("sid",id))
             assertEquals(Session.IDLE,Link.session.value)
         }
+    }
+    @Test fun updateSettingsRemainVisibleAfterActivityRecreation() {
+        launchPaired()
+        compose.onNodeWithContentDescription("设置").performClick()
+        scenario!!.recreate()
+        compose.onNodeWithText("应用更新 · v${BuildConfig.VERSION_NAME}").performScrollTo().assertIsDisplayed()
     }
     @Test fun helperPrimaryActionStartsRequestAndShowsCancelableWaiting() {
         launchPaired()
@@ -293,12 +300,134 @@ class AssistanceFlowTest {
         main { Link.reconnect(); old(JSONObject().put("t","unpaired")); assertTrue(Link.paired.value) }
     }
 
+    private fun openUnpairedServerSettings() {
+        main { Link.prefs.onboarded = true; Link.prefs.role = "controller" }
+        scenario = ActivityScenario.launch(MainActivity::class.java)
+        compose.onNodeWithContentDescription("设置").performClick()
+    }
+
+    @Test fun unpairedServerCheckDoesNotNeedPairingOrOpenControlConnection() {
+        openUnpairedServerSettings()
+        compose.onNodeWithText("重连").assertDoesNotExist()
+        compose.onNodeWithText("测试服务器连接").performScrollTo().performClick()
+        compose.waitUntil(3000) { runCatching { compose.onNodeWithText("服务器可用，返回首页完成配对").assertExists() }.isSuccess }
+        compose.onNodeWithText("服务器可用，返回首页完成配对").performScrollTo().assertIsDisplayed()
+        main {
+            assertEquals(1, transport.serverChecks)
+            assertEquals(0, transport.controlConnections)
+            assertFalse(Link.paired.value); assertFalse(Link.connected.value)
+        }
+    }
+
+    @Test fun serverCheckFailureCanRetryAndAddressEditClearsOldResult() {
+        transport.checkFails = true
+        openUnpairedServerSettings()
+        compose.onNodeWithText("测试服务器连接").performScrollTo().performClick()
+        compose.waitUntil(3000) { runCatching { compose.onNodeWithText("连接失败，请检查网络和地址").assertExists() }.isSuccess }
+        compose.onNodeWithText("连接失败，请检查网络和地址").performScrollTo().assertIsDisplayed()
+        main { transport.checkFails = false }
+        compose.onNodeWithText("测试服务器连接").performScrollTo().performClick()
+        compose.waitUntil(3000) { runCatching { compose.onNodeWithText("服务器可用，返回首页完成配对").assertExists() }.isSuccess }
+        compose.onNodeWithText("服务器可用，返回首页完成配对").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("高级设置").performScrollTo().performClick()
+        compose.onNodeWithText("服务器地址（IP 或域名）").performScrollTo().performTextClearance()
+        compose.onNodeWithText("服务器地址（IP 或域名）").performTextInput("test.invalid")
+        compose.onNodeWithText("保存地址").performScrollTo().performClick()
+        compose.onNodeWithText("服务器可用，返回首页完成配对").assertDoesNotExist()
+        main {
+            assertEquals("test.invalid", Link.prefs.host)
+            assertEquals(2, transport.serverChecks)
+            assertEquals(0, transport.controlConnections)
+        }
+    }
+
+    @Test fun publicServerHealthWorksBeforePairing() {
+        org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("servercheck") == "true")
+        main {
+            Link.prefs.host = Config.DEFAULT_HOST
+            Link.prefs.port = Config.DEFAULT_PORT
+            Link.useTransport(RelayClient(Link.prefs)) { now }
+        }
+        kotlinx.coroutines.runBlocking { Link.checkServer() }
+        main { assertFalse(Link.prefs.paired); assertFalse(Link.connected.value) }
+    }
+
+    @Test fun helpeeCanTestServerBeforePairing() {
+        main { Link.prefs.onboarded = true; Link.prefs.role = "helpee" }
+        scenario = ActivityScenario.launch(MainActivity::class.java)
+        compose.onNodeWithContentDescription("设置").performClick()
+        compose.onNodeWithText("测试服务器连接").assertIsDisplayed().performClick()
+        compose.waitUntil(3000) { transport.serverChecks == 1 }
+        main { assertFalse(Link.paired.value); assertEquals(0, transport.controlConnections) }
+    }
+
+    @Test fun pairedHelperCanTestServerWithoutRestartingActiveRequest() {
+        launchPaired(); val id = request()
+        val connections = transport.controlConnections
+        compose.onNodeWithContentDescription("设置").performClick()
+        compose.onNodeWithText("测试服务器连接").assertIsDisplayed().performClick()
+        compose.waitUntil(3000) { runCatching { compose.onNodeWithText("服务器连接正常").assertExists() }.isSuccess }
+        main {
+            assertEquals(id, Link.sid); assertEquals(Session.REQUESTED, Link.session.value)
+            assertTrue(Link.connected.value); assertTrue(LinkService.running)
+            assertEquals(connections, transport.controlConnections)
+        }
+    }
+
+    @Test fun builtInPortMigrationKeepsPairingAndCustomServerPorts() {
+        launchPaired()
+        main {
+            val storage = context.getSharedPreferences("assist", Context.MODE_PRIVATE)
+            storage.edit().putString("host", Config.DEFAULT_HOST).putInt("port", 433).commit()
+            val migrated = Prefs(context)
+            assertEquals(443, migrated.port); assertEquals(443, storage.getInt("port", 0))
+            assertEquals("isolated-test-token", migrated.token); assertEquals("peer", migrated.peerId)
+            assertEquals("controller", migrated.role)
+            storage.edit().putString("host", "custom.invalid").putInt("port", 8443).commit()
+            assertEquals(8443, Prefs(context).port)
+        }
+    }
+
+    @Test fun builtInPortCannotBeSavedAs433() {
+        main {
+            Link.prefs.host = Config.DEFAULT_HOST; Link.prefs.port = 433
+            assertEquals(443, Link.prefs.port)
+            Link.prefs.host = "custom.invalid"; Link.prefs.port = 8443
+            assertEquals(8443, Link.prefs.port)
+            Link.prefs.host = Config.DEFAULT_HOST
+            assertEquals(443, Link.prefs.port)
+        }
+    }
+
+    @Test fun repairedPortCanFetchRealPairCode() {
+        org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("servercheck") == "true")
+        val code = java.util.concurrent.atomic.AtomicReference<String>()
+        val error = java.util.concurrent.atomic.AtomicReference<String>()
+        val ttl = java.util.concurrent.atomic.AtomicInteger()
+        var cancel: () -> Unit = {}
+        main {
+            context.getSharedPreferences("assist", Context.MODE_PRIVATE).edit()
+                .putString("host", Config.DEFAULT_HOST).putInt("port", 433).commit()
+            assertEquals(443, Prefs(context).port)
+            Link.useTransport(RelayClient(Link.prefs)) { now }
+            cancel = Link.pair({ value, seconds -> code.set(value); ttl.set(seconds) }, {}, { error.set(it) })
+        }
+        try {
+            compose.waitUntil(15000) { code.get() != null || error.get() != null }
+            assertNull(error.get()); assertTrue(code.get().matches(Regex("[0-9]{6}"))); assertTrue(ttl.get() > 0)
+            main { assertFalse(Link.prefs.paired) }
+        } finally { main { cancel() } }
+    }
+
     private class FakeRelay : RelayTransport {
         val sent = mutableListOf<JSONObject>()
         var receive: (JSONObject) -> Unit = {}
         @Volatile var claims = 0
         @Volatile var unpairs = 0
         @Volatile var videoFrames = 0
+        @Volatile var serverChecks = 0
+        @Volatile var controlConnections = 0
+        var checkFails = false
         var unpairFails = true
         var fail: (String) -> Unit = {}
         var videoFail: (String) -> Unit = {}
@@ -311,10 +440,11 @@ class AssistanceFlowTest {
             override fun close(code: Int, reason: String?) = true
             override fun cancel() {}
         }
+        override fun checkServer() { serverChecks++; if (checkFails) throw java.io.IOException("offline") }
         override fun pair(onCode: (String, Int) -> Unit, onDone: (JSONObject) -> Unit, onError: (String) -> Unit): WebSocket { onCode("123456",600); return Socket() }
         override fun claim(code: String, name: String): JSONObject { claims++; throw java.io.IOException("404") }
         override fun unpair(): JSONObject { unpairs++; if (unpairFails) throw java.io.IOException("offline"); return JSONObject().put("ok",true) }
         override fun openVideo(sid: Long,onOpen: () -> Unit,onBytes: (ByteArray) -> Unit,onClosed: (Int,String) -> Unit,onError: (String) -> Unit): WebSocket { videoBytes = onBytes; videoFail = onError; onOpen(); return Socket() }
-        override fun autoReconnectCtl(shouldReconnect: () -> Boolean,onOpen: (WebSocket) -> Unit,onText: (JSONObject) -> Unit,onClosed: (Int,String) -> Unit,onError: (String) -> Unit): () -> Unit { receive = onText; fail = onError; onOpen(Socket()); return {} }
+        override fun autoReconnectCtl(shouldReconnect: () -> Boolean,onOpen: (WebSocket) -> Unit,onText: (JSONObject) -> Unit,onClosed: (Int,String) -> Unit,onError: (String) -> Unit): () -> Unit { controlConnections++; receive = onText; fail = onError; onOpen(Socket()); return {} }
     }
 }

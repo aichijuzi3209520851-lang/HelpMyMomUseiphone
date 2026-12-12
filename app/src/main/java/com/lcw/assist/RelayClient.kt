@@ -47,7 +47,7 @@ internal class RelayClient(private val prefs: Prefs) : RelayTransport {
     private val main = Handler(Looper.getMainLooper())
     private fun dispatch(block: () -> Unit) { main.post(block) }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val http: OkHttpClient by lazy { buildClient() }
+    internal val http: OkHttpClient by lazy { buildClient() }
     private val json = "application/json; charset=utf-8".toMediaType()
     private val pin: ByteArray =
         Config.PIN_SPKI_SHA256.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
@@ -79,6 +79,17 @@ internal class RelayClient(private val prefs: Prefs) : RelayTransport {
     }
 
     // ------------------------------------------------------------------ HTTP
+
+    override fun checkServer() {
+        val request = Request.Builder().url(base() + "/health").build()
+        http.newBuilder().callTimeout(10, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS)
+            .build().newCall(request).execute().use { response ->
+                if (!response.isSuccessful) throw IOException("服务器返回 ${response.code}")
+                if (!JSONObject(response.body?.string().orEmpty()).optBoolean("ok")) {
+                    throw IOException("服务器状态异常")
+                }
+            }
+    }
 
     private fun base(): String {
         val scheme = "https"
@@ -138,7 +149,8 @@ internal class RelayClient(private val prefs: Prefs) : RelayTransport {
             override fun onClosed(ws: WebSocket, code: Int, reason: String) = dispatch { onClosed(code, reason) }
             override fun onFailure(ws: WebSocket, t: Throwable, r: Response?) {
                 val code = r?.code ?: 0
-                dispatch { if (code == 401 || code == 403) onClosed(4001, "令牌已失效") else onError(t.message ?: "网络错误") }
+                val message = if (code != 0) "服务器返回 $code" else serverConnectionError(t)
+                dispatch { if (code == 401 || code == 403) onClosed(4001, "令牌已失效") else onError(message) }
             }
         })
     }
@@ -236,4 +248,12 @@ internal class RelayClient(private val prefs: Prefs) : RelayTransport {
     private companion object {
         val TERMINAL = setOf(4001, 4002, 4003)
     }
+}
+
+internal fun serverConnectionError(error: Throwable): String = when (error) {
+    is javax.net.ssl.SSLException -> "证书校验失败，请检查手机时间和服务器配置"
+    is java.net.UnknownHostException -> "找不到服务器，请检查网络和地址"
+    is java.io.InterruptedIOException -> "连接超时，请检查网络或稍后重试"
+    is java.net.ConnectException -> "无法连接服务器，请检查网络和端口"
+    else -> error.message?.takeIf { it.startsWith("服务器") } ?: "连接失败，请检查网络和地址"
 }

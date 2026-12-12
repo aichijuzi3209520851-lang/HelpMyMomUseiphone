@@ -34,6 +34,8 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.key
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -65,6 +67,8 @@ import com.lcw.assist.ui.CopyDoneButton
 import com.lcw.assist.ui.ActionButton
 import com.lcw.assist.ui.ReceiveControl
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 /**
  * 设置页。原来散落在各页的「服务器设置」折叠块、导出日志、解除配对、版本信息，
@@ -81,6 +85,7 @@ fun SettingsScreen(onBack: () -> Unit, onReplayGuide: () -> Unit) {
     var confirmClear by remember { mutableStateOf(false) }
     var pendingOperation by rememberSaveable { mutableStateOf("") }
     var operationError by rememberSaveable { mutableStateOf<String?>(null) }
+    var serverAddress by remember { mutableStateOf("${Link.prefs.host}:${Link.prefs.port}") }
     LaunchedEffect(unpairing, pendingOperation) {
         if (!unpairing && pendingOperation.isNotEmpty()) {
             if (paired) {
@@ -109,8 +114,12 @@ fun SettingsScreen(onBack: () -> Unit, onReplayGuide: () -> Unit) {
                 .padding(horizontal = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (!connected) NoticeBar("本机尚未连接", tone = Tone.Warn, action = "重连", onAction = { Link.reconnect() })
+            if (!paired) NoticeBar("尚未配对", action = "去配对", onAction = onBack)
+            else if (!connected) NoticeBar("本机尚未连接", tone = Tone.Warn, action = "重连", onAction = { Link.reconnect() })
             operationError?.let { NoticeBar(it, tone = Tone.Danger) }
+
+            key(serverAddress) { ServerConnectionTest(paired) }
+            AppUpdateCard()
 
             SectionHeader("日常设置")
             if (Link.isHelpee && paired) {
@@ -150,8 +159,8 @@ fun SettingsScreen(onBack: () -> Unit, onReplayGuide: () -> Unit) {
                     ActionButton("打开应用详情", { ctx.startActivity(Perms.intentFor(ctx, "details")) }, Modifier.fillMaxWidth(), outlined = true)
                 }
             }
-            ExpandableSection("连接诊断", if (connected) "连接正常" else "尚未连接") {
-                ConnectionCard(connected)
+            ExpandableSection("连接诊断", when { connected -> "连接正常"; paired -> "尚未连接"; else -> "尚未配对" }) {
+                ConnectionCard(connected, paired)
                 AssistCard {
                     val session by Link.session.collectAsState()
                     val connection by Link.connection.collectAsState()
@@ -166,7 +175,7 @@ fun SettingsScreen(onBack: () -> Unit, onReplayGuide: () -> Unit) {
             }
             ExpandableSection("高级设置", "") {
                 Text("已配对时须先解除配对才能更换服务器。连接受内置证书与公钥固定约束，不能直接连接任意自建服务器。", fontSize = 14.sp, color = Ui.TextSecondary)
-                ServerEditor()
+                ServerEditor { serverAddress = "${Link.prefs.host}:${Link.prefs.port}" }
                 if (paired) ActionButton(if (unpairing) "正在解除配对…" else "解除配对", { confirmUnpair = true }, Modifier.fillMaxWidth(), enabled = !unpairing, outlined = true)
                 ActionButton("清空本机数据", { confirmClear = true }, Modifier.fillMaxWidth(), enabled = !unpairing, danger = true)
             }
@@ -247,7 +256,7 @@ private fun SettingsTopBar(onBack: () -> Unit) {
 }
 
 @Composable
-private fun ConnectionCard(connected: Boolean) {
+private fun ConnectionCard(connected: Boolean, paired: Boolean) {
     AssistCard(
         container = if (connected) Ui.GreenBg else Ui.AmberBg,
         borderColor = if (connected) Ui.Green.copy(alpha = 0.25f) else Ui.Amber.copy(alpha = 0.25f),
@@ -260,7 +269,7 @@ private fun ConnectionCard(connected: Boolean) {
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
-                    if (connected) "已连上服务器" else "未连上服务器",
+                    when { connected -> "已连上服务器"; paired -> "未连上服务器"; else -> "配对后建立连接" },
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
                     color = if (connected) Ui.GreenText else Color(0xFF805900),
@@ -272,7 +281,7 @@ private fun ConnectionCard(connected: Boolean) {
                     modifier = Modifier.padding(top = 2.dp),
                 )
             }
-            OutlinedButton(
+            if (paired) OutlinedButton(
                 onClick = { Link.reconnect() },
                 shape = RoundedCornerShape(12.dp),
             ) { Text("重连", fontSize = 14.sp) }
@@ -280,13 +289,62 @@ private fun ConnectionCard(connected: Boolean) {
     }
 }
 
+/** 两端、配对前后均可用；健康检查不会替换正在使用的控制通道。 */
+@Composable
+private fun ServerConnectionTest(paired: Boolean) {
+    var checking by remember { mutableStateOf(false) }
+    var result by remember { mutableStateOf<Result<Unit>?>(null) }
+    val scope = rememberCoroutineScope()
+    AssistCard {
+        Text("服务器连接", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Ui.TextPrimary)
+        Text("${Link.prefs.host}:${Link.prefs.port}", fontSize = 16.sp, color = Ui.TextSecondary)
+        Spacer(Modifier.height(12.dp))
+        ActionButton(if (checking) "正在测试…" else "测试服务器连接", {
+            if (!checking) {
+                checking = true
+                result = null
+                scope.launch {
+                    try {
+                        Link.checkServer()
+                        result = Result.success(Unit)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Logx.e("link", "服务器检测失败", e)
+                        result = Result.failure(e)
+                    } finally {
+                        checking = false
+                    }
+                }
+            }
+        }, Modifier.fillMaxWidth(), enabled = !checking, outlined = true)
+        if (checking) {
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.width(10.dp))
+                Text("正在验证加密连接，最多 10 秒", fontSize = 14.sp, color = Ui.TextSecondary)
+            }
+        }
+        result?.let { outcome ->
+            Spacer(Modifier.height(10.dp))
+            NoticeBar(
+                if (outcome.isSuccess) {
+                    if (paired) "服务器连接正常" else "服务器可用，返回首页完成配对"
+                } else serverConnectionError(outcome.exceptionOrNull()!!),
+                tone = if (outcome.isSuccess) Tone.Ok else Tone.Danger,
+            )
+        }
+    }
+}
+
 /** 服务器编辑器位于高级设置中，已配对时不可编辑。 */
 @Composable
-private fun ServerEditor() {
+private fun ServerEditor(onSaved: () -> Unit) {
     var host by remember { mutableStateOf(Link.prefs.host) }
     var port by remember { mutableStateOf(Link.prefs.port.toString()) }
     var saved by remember { mutableStateOf(false) }
-    val connected by Link.connected.collectAsState()
+    val builtIn = host.trim() == Config.DEFAULT_HOST
 
     val valid = host.matches(Regex("[A-Za-z0-9.-]+")) && (port.toIntOrNull() ?: 0) in 1..65535 && port != "80"
     val paired by Link.paired.collectAsState()
@@ -302,7 +360,7 @@ private fun ServerEditor() {
     AssistCard {
         OutlinedTextField(
             value = host,
-            onValueChange = { host = it; saved = false },
+            onValueChange = { host = it; if (it.trim() == Config.DEFAULT_HOST) port = Config.DEFAULT_PORT.toString(); saved = false },
             label = { Text("服务器地址（IP 或域名）") },
             enabled = !paired,
             singleLine = true,
@@ -314,8 +372,8 @@ private fun ServerEditor() {
             value = port,
             onValueChange = { v -> port = v.filter { it.isDigit() }.take(5); saved = false },
             label = { Text("端口") },
-            enabled = !paired,
-            supportingText = { Text("仅支持 HTTPS / WSS，默认端口 443", fontSize = 14.sp) },
+            enabled = !paired && !builtIn,
+            supportingText = { Text(if (builtIn) "内置服务器固定使用端口 443" else "仅支持 HTTPS / WSS", fontSize = 14.sp) },
             singleLine = true,
             shape = RoundedCornerShape(12.dp),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -323,22 +381,17 @@ private fun ServerEditor() {
         )
         Spacer(Modifier.height(12.dp))
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            ActionButton(if (saved) "已保存" else "保存并重连", {
+            if (!paired) ActionButton(if (saved) "已保存" else "保存地址", {
                 if (!Link.prefs.paired) {
                     Link.cancelPair()
                     Link.prefs.host = host.trim()
                     Link.prefs.port = port.toIntOrNull() ?: 443
-                    Link.reconnect()
+                    port = Link.prefs.port.toString()
                     saved = true
+                    onSaved()
                 }
-            }, Modifier.fillMaxWidth(), enabled = !paired && valid && dirty)
-            ActionButton("重连", { Link.reconnect() }, Modifier.fillMaxWidth(), enabled = valid, outlined = true)
+            }, Modifier.fillMaxWidth(), enabled = valid && dirty)
         }
-        Spacer(Modifier.height(10.dp))
-        NoticeBar(
-            if (connected) "这台机器已经连上服务器" else "还没连上。确认地址填对、服务器在运行。",
-            tone = if (connected) Tone.Ok else Tone.Warn,
-        )
     }
 }
 

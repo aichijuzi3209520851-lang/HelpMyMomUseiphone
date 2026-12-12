@@ -23,8 +23,8 @@ class UpgradeStorageTest {
     @Test fun upgradedReleaseRetainsPairingAndMigratesReceiving() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("upgrade") == "verify")
         val info = context.packageManager.getPackageInfo(context.packageName, 0)
-        assertEquals("1.4", info.versionName)
-        assertEquals(5L, PackageInfoCompat.getLongVersionCode(info))
+        assertEquals(BuildConfig.VERSION_NAME, info.versionName)
+        assertEquals(BuildConfig.VERSION_CODE.toLong(), PackageInfoCompat.getLongVersionCode(info))
         val prefs = Prefs(context)
         assertEquals("upgrade-test-token", prefs.token)
         assertEquals("upgrade-self", prefs.selfId)
@@ -34,5 +34,46 @@ class UpgradeStorageTest {
         assertTrue(prefs.receiveEnabled)
         assertTrue(prefs.onboarded)
         assertFalse(CaptureService.active)
+    }
+
+    @Test fun seedWrongPortOnV14() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("port-upgrade") == "seed")
+        assertEquals("1.4", context.packageManager.getPackageInfo(context.packageName, 0).versionName)
+        assertTrue(context.getSharedPreferences("assist", Context.MODE_PRIVATE).edit().clear()
+            .putString("host", Config.DEFAULT_HOST).putInt("port", 433)
+            .putString("role", "helpee").putBoolean("onboarded", true).commit())
+    }
+
+    @Test fun upgradedPatchRepairs433AndKeepsSetup() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("port-upgrade") == "verify")
+        val info = context.packageManager.getPackageInfo(context.packageName, 0)
+        assertEquals(BuildConfig.VERSION_NAME, info.versionName)
+        assertEquals(BuildConfig.VERSION_CODE.toLong(), PackageInfoCompat.getLongVersionCode(info))
+        val prefs = Prefs(context)
+        assertEquals(Config.DEFAULT_HOST, prefs.host); assertEquals(443, prefs.port)
+        assertEquals(443, context.getSharedPreferences("assist", Context.MODE_PRIVATE).getInt("port", 0))
+        assertEquals("helpee", prefs.role); assertTrue(prefs.onboarded); assertFalse(prefs.paired)
+    }
+
+    @Test fun seedOnlineUpdateFixture() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("online-upgrade") == "seed")
+        assertEquals(7L, PackageInfoCompat.getLongVersionCode(context.packageManager.getPackageInfo(context.packageName, 0)))
+        assertTrue(context.getSharedPreferences("assist", Context.MODE_PRIVATE).edit().clear()
+            .putString("host", "127.0.0.1").putString("role", "controller")
+            .putString("token", "online-upgrade-test-token").putString("self_id", "update-self")
+            .putString("peer_id", "update-peer").putString("peer_name", "Update Test Phone")
+            .putBoolean("onboarded", true).commit())
+    }
+
+    @Test fun onlineUpdateRetainsPairing() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("online-upgrade") == "verify")
+        val info = context.packageManager.getPackageInfo(context.packageName, 0)
+        assertEquals(BuildConfig.VERSION_CODE.toLong(), PackageInfoCompat.getLongVersionCode(info))
+        assertEquals(BuildConfig.VERSION_NAME, info.versionName)
+        val prefs = Prefs(context)
+        assertEquals("online-upgrade-test-token", prefs.token)
+        assertEquals("update-self", prefs.selfId); assertEquals("update-peer", prefs.peerId)
+        assertEquals("Update Test Phone", prefs.peerName); assertEquals("controller", prefs.role)
+        assertTrue(prefs.onboarded); assertFalse(CaptureService.active)
     }
 }
