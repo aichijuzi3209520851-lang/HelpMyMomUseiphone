@@ -74,6 +74,15 @@ import com.lcw.assist.ui.AssistTheme
 import com.lcw.assist.ui.ToolIcon
 import com.lcw.assist.ui.ToolKind
 import com.lcw.assist.ui.Ui
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.ui.semantics.selected
+import com.lcw.assist.ui.PriorityToolbar
+import com.lcw.assist.ui.ToolOptions
+import com.lcw.assist.ui.SpringFeedback
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -112,6 +121,7 @@ private class LocalStroke(val id: Long, val tool: String, val color: Color) {
 
 private const val FADE_MS = 3000L
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LiveScreen(onEnd: () -> Unit) {
     val session by Link.session.collectAsState()
@@ -124,11 +134,12 @@ fun LiveScreen(onEnd: () -> Unit) {
     val quality by Link.quality.collectAsState()
     val auto by Link.qualityAuto.collectAsState()
     var bitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var tool by remember { mutableStateOf(Link.TOOL_PEN) }
-    var color by remember { mutableStateOf(Link.COLOR_RED) }
+    val sid = Link.sid
+    var tool by rememberSaveable(sid) { mutableStateOf(Link.TOOL_PEN) }
+    var color by rememberSaveable(sid) { mutableStateOf(Link.COLOR_RED) }
     var showEnd by remember { mutableStateOf(false) }
-    var advanced by remember { mutableStateOf(false) }
-    var full by remember { mutableStateOf(false) }
+    var showTools by rememberSaveable(sid) { mutableStateOf(false) }
+    var full by rememberSaveable(sid) { mutableStateOf(false) }
     var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     val activity = androidx.activity.compose.LocalActivity.current as ComponentActivity
     var visible by remember { mutableStateOf(activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
@@ -154,13 +165,16 @@ fun LiveScreen(onEnd: () -> Unit) {
             s.pts.addAll(item.points.map { Offset(it.x, it.y) }); s.done = item.done; s.doneAt = item.expiresAt
         }
     } }
+    BackHandler(full && !showTools && !showEnd) { full = false }
+    val readyToDraw = visible && !recovering && session == Session.LIVE && bitmap != null && meta != null && meta!!.h > 0 &&
+        abs(bitmap!!.width.toFloat() / bitmap!!.height - meta!!.w.toFloat() / meta!!.h) < 0.03f
     Column(Modifier.fillMaxSize().background(Ui.LiveBg).systemBarsPadding()) {
-        if (!full) Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(when { recovering -> "画面已暂停，正在重连"; session == Session.PAUSED -> "对方共享已暂停"; bitmap == null -> "等待画面"; age > 450 -> "网络较慢"; else -> "连接正常" }, color = Color.White, fontSize = 18.sp)
-                if (advanced) Text("网络往返 ${rtt}ms · 画面传输 ${age}ms", color = Color.LightGray, fontSize = 14.sp)
+
             }
-            MiniChip("结束") { showEnd = true }
+            MiniChip("结束协助") { showEnd = true }
         }
         val bmp = bitmap
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -171,9 +185,9 @@ fun LiveScreen(onEnd: () -> Unit) {
                 val h = w / ratio
                 val density = LocalDensity.current
                 val m = meta
-                val canDraw = visible && !recovering && session == Session.LIVE && m != null && m.h > 0 && abs(ratio - m.w.toFloat() / m.h) < 0.03f
+                val canDraw = readyToDraw && !showTools && !showEnd
                 Box(Modifier.size(with(density) { w.toDp() }, with(density) { h.toDp() })
-                    .pointerInput(tool, color, canDraw, m?.rev) {
+                    .pointerInput(tool, color, canDraw, m?.rev, w, h, full) {
                         if (!canDraw) return@pointerInput
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
@@ -214,68 +228,35 @@ fun LiveScreen(onEnd: () -> Unit) {
                         for (stroke in strokes) drawStroke(stroke, now, snapshot.persist)
                         snapshot.pointer?.let { p -> drawCircle(Color.White.copy(alpha = 0.5f), 14.dp.toPx(), Offset(p.x * size.width, p.y * size.height)) }
                     }
-                    if (!canDraw) Box(Modifier.fillMaxSize().background(Color(0x55000000)), contentAlignment = Alignment.Center) {
+                    if (!readyToDraw) Box(Modifier.fillMaxSize().background(Color(0x55000000)), contentAlignment = Alignment.Center) {
                         Text(if (recovering) "画面已暂停，正在重连" else "等待共享画面就绪", color = Color.White, fontSize = 18.sp)
                     }
                 }
             }
         }
-        if (full) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-            MiniChip("显示工具") { full = false }
+        if (full) Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.Center) {
+            SpringFeedback(full) { MiniChip("显示工具") { full = false } }
         } else Column(Modifier.fillMaxWidth().padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ToolChip("画笔", ToolKind.Pen, tool == Link.TOOL_PEN) { tool = Link.TOOL_PEN }
-                ToolChip("圆圈", ToolKind.Circle, tool == Link.TOOL_CIRCLE) { tool = Link.TOOL_CIRCLE }
-                ToolChip("箭头", ToolKind.Arrow, tool == Link.TOOL_ARROW) { tool = Link.TOOL_ARROW }
-                ToolChip("指示点", ToolKind.Tap, tool == Link.TOOL_TAP) { tool = Link.TOOL_TAP }
-                ColorDot(Link.COLOR_RED, Ui.InkRed, color == Link.COLOR_RED) { color = Link.COLOR_RED }
-                ColorDot(Link.COLOR_YELLOW, Ui.InkYellow, color == Link.COLOR_YELLOW) { color = Link.COLOR_YELLOW }
-            }
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MiniChip("撤销") { snapshot.strokes.lastOrNull()?.let { Link.sendUndo(it.id) } }
-                MiniChip("清除") { Link.sendClear() }
-                MiniChip("更多", advanced) { advanced = !advanced }
-                MiniChip("全屏查看") { full = true }
-            }
-            if (advanced) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MiniChip(if (snapshot.persist) "常驻：开" else "常驻：关") { Link.sendPersist(!snapshot.persist) }
-                MiniChip("画质：" + if (auto) "自动" else quality) {
-                    when { auto -> Link.setQuality("good", false); quality == "good" -> Link.setQuality("mid", false); quality == "mid" -> Link.setQuality("bad", false); else -> Link.setQuality("good", true) }
-                }
-            }
+            PriorityToolbar(tool, snapshot.persist, readyToDraw && !showEnd, snapshot.strokes.isNotEmpty(),
+                onTool = { tool = it },
+                onUndo = { snapshot.strokes.lastOrNull()?.let { Link.sendUndo(it.id) } },
+                onClear = { Link.sendClear() }, onMore = { showTools = true })
+            MiniChip("全屏查看") { full = true }
         }
     }
+    if (showTools && visible) {
+        ModalBottomSheet(onDismissRequest = { showTools = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Ui.Bg) {
+            ToolOptions(tool, color, snapshot.persist, quality, auto, readyToDraw,
+                "网络往返 ${rtt}ms\n画面传输 ${age}ms\n解码 ${Link.decodeMs.value}ms",
+                onTool = { tool = it; showTools = false }, onColor = { color = it },
+                onPersist = { Link.sendPersist(it) }, onQuality = { tier, automatic -> Link.setQuality(tier, automatic) },
+                onClear = { Link.sendClear() })
+        }
+    }
+
     if (showEnd) AssistDialog(title = "结束协助？", text = "结束后双方停止共享并清除标记。", confirm = "结束协助", danger = true,
         onConfirm = { Link.endSession(); onEnd() }, onDismiss = { showEnd = false })
-}
-
-@Composable
-private fun ToolChip(label: String, kind: ToolKind, selected: Boolean, onClick: () -> Unit) {
-    Column(
-        Modifier
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp)
-            .semantics { contentDescription = label },
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Box(
-            Modifier
-                .size(46.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(if (selected) Ui.Primary else Ui.DockChip),
-            contentAlignment = Alignment.Center,
-        ) {
-            ToolIcon(kind, Color.White, Modifier.size(24.dp))
-        }
-        Text(
-            label,
-            color = if (selected) Color.White else Color.White.copy(alpha = 0.65f),
-            fontSize = 14.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            modifier = Modifier.padding(top = 3.dp),
-        )
-    }
 }
 
 @Composable
@@ -286,6 +267,7 @@ private fun MiniChip(text: String, selected: Boolean = false, onClick: () -> Uni
             .clip(RoundedCornerShape(12.dp))
             .background(if (selected) Ui.Primary else Ui.DockChip)
             .clickable(onClick = onClick)
+            .semantics { this.selected = selected }
             .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
         Text(
@@ -295,23 +277,6 @@ private fun MiniChip(text: String, selected: Boolean = false, onClick: () -> Uni
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
         )
     }
-}
-
-@Composable
-private fun ColorDot(name: String, color: Color, selected: Boolean, onClick: () -> Unit) {
-    Box(
-        Modifier
-            .size(48.dp)
-            .clip(CircleShape)
-            .background(color)
-            .border(
-                width = if (selected) 3.dp else 1.dp,
-                color = if (selected) Color.White else Color(0x55FFFFFF),
-                shape = CircleShape,
-            )
-            .clickable(onClick = onClick)
-            .semantics { contentDescription = if (name == Link.COLOR_YELLOW) "黄色" else "红色" }
-    )
 }
 
 private fun inkColor(name: String): Color =
