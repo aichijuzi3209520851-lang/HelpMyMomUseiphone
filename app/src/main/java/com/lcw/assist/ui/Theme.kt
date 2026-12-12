@@ -27,6 +27,8 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.Typography
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -65,7 +67,8 @@ object Ui {
     val Border = Color(0xFFEDE6DC)
     val TextPrimary = Color(0xFF23201C)
     val TextSecondary = Color(0xFF6E675E)
-    val TextTertiary = Color(0xFFA8A099)
+    val TextTertiary = Color(0xFF70675F)
+    val GreenText = Color(0xFF176644)
 
     // 看屏界面（深色）
     val LiveBg = Color(0xFF101114)
@@ -80,7 +83,7 @@ object Ui {
 fun AssistTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = lightColorScheme(
-            primary = Ui.Primary,
+            primary = Ui.PrimaryDark,
             onPrimary = Color.White,
             secondary = Ui.Secondary,
             onSecondary = Color.White,
@@ -89,6 +92,12 @@ fun AssistTheme(content: @Composable () -> Unit) {
             surface = Ui.Card,
             onSurface = Ui.TextPrimary,
             error = Ui.Red,
+        ),
+        typography = Typography(
+            bodyLarge = TextStyle(fontSize = 18.sp, lineHeight = 27.sp),
+            bodyMedium = TextStyle(fontSize = 18.sp, lineHeight = 27.sp),
+            bodySmall = TextStyle(fontSize = 14.sp, lineHeight = 21.sp),
+            labelLarge = TextStyle(fontSize = 20.sp, fontWeight = FontWeight.Medium),
         ),
         content = content,
     )
@@ -119,9 +128,9 @@ fun StatusPill(text: String, ok: Boolean, modifier: Modifier = Modifier) {
         Spacer(Modifier.width(5.dp))
         Text(
             text,
-            fontSize = 12.sp,
+            fontSize = 14.sp,
             fontWeight = FontWeight.Medium,
-            color = if (ok) Ui.Green else Color(0xFF9C6D00),
+            color = if (ok) Ui.GreenText else Color(0xFF805900),
         )
     }
 }

@@ -15,6 +15,42 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.activity.ComponentActivity
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -245,7 +281,7 @@ fun SettingRow(
         GlyphBadge(glyph, tint, box = box, icon = box * 0.53f)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, fontSize = 16.sp, fontWeight = FontWeight.Medium, color = Ui.TextPrimary)
+            Text(title, fontSize = 18.sp, fontWeight = FontWeight.Medium, color = Ui.TextPrimary)
             if (subtitle != null) {
                 Text(
                     subtitle,
@@ -269,6 +305,179 @@ fun SettingRow(
 // ---------------------------------------------------------------------- 提示条
 
 enum class Tone { Info, Warn, Danger, Ok }
+
+/** 只在可见界面播放反馈；Animatable 同时遵循 Compose 的系统动画时长缩放。 */
+@Composable
+fun SpringFeedback(key: Any, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    val activity = LocalContext.current as? ComponentActivity
+    var visible by remember { mutableStateOf(activity == null || activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
+    DisposableEffect(activity) {
+        val observer = LifecycleEventObserver { _, _ -> visible = activity?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) ?: true }
+        activity?.lifecycle?.addObserver(observer)
+        onDispose { activity?.lifecycle?.removeObserver(observer) }
+    }
+    val scale = remember { Animatable(1f) }
+    LaunchedEffect(key, visible) {
+        if (visible) { scale.snapTo(0.86f); scale.animateTo(1f, spring(dampingRatio = 0.58f, stiffness = 550f)) }
+        else scale.snapTo(1f)
+    }
+    Box(modifier.graphicsLayer { scaleX = scale.value; scaleY = scale.value }) { content() }
+}
+
+/** 动效只作用于内容，按钮的布局和触摸范围保持不变。 */
+@Composable
+fun ActionButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    outlined: Boolean = false,
+    danger: Boolean = false,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) 0.97f else 1f,
+        if (pressed) tween(100) else spring(dampingRatio = 0.6f, stiffness = 550f), label = "buttonPress")
+    val text: @Composable () -> Unit = {
+        Text(label, fontSize = 20.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center,
+            modifier = Modifier.graphicsLayer { scaleX = scale; scaleY = scale })
+    }
+    if (outlined) OutlinedButton(onClick, modifier.heightIn(min = 56.dp), enabled = enabled,
+        shape = Ui.ChipShape, interactionSource = interaction) { text() }
+    else Button(onClick, modifier.heightIn(min = 56.dp), enabled = enabled,
+        shape = Ui.ChipShape, interactionSource = interaction,
+        colors = ButtonDefaults.buttonColors(containerColor = if (danger) Ui.Red else Ui.PrimaryDark)) { text() }
+}
+
+@Composable
+fun StatusCard(status: AssistanceStatus, modifier: Modifier = Modifier) {
+    val target = when (status.tone) {
+        StatusTone.Ready -> Ui.GreenText
+        StatusTone.Waiting -> Ui.Secondary
+        StatusTone.Attention -> Color(0xFF805900)
+        StatusTone.Sharing -> Ui.Red
+    }
+    val tint by animateColorAsState(target, tween(220), label = "statusColor")
+    AssistCard(modifier, container = when (status.tone) {
+        StatusTone.Ready -> Ui.GreenBg
+        StatusTone.Sharing -> Ui.RedBg
+        StatusTone.Attention -> Ui.AmberBg
+        StatusTone.Waiting -> Color(0xFFEDF2F6)
+    }) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            SpringFeedback(status.tone) {
+                GlyphBadge(when (status.tone) {
+                    StatusTone.Ready -> Glyph.Check
+                    StatusTone.Waiting -> Glyph.Link
+                    StatusTone.Attention -> Glyph.Help
+                    StatusTone.Sharing -> Glyph.Bolt
+                }, tint, box = 48.dp, icon = 26.dp)
+            }
+            Text(status.title, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = tint,
+                modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite })
+        }
+        Spacer(Modifier.height(12.dp))
+        AnimatedContent(status.detail, label = "statusDetail") { detail ->
+            Text(detail, fontSize = 18.sp, lineHeight = 27.sp, color = Ui.TextPrimary)
+        }
+    }
+}
+
+@Composable
+fun SetupSteps(controller: Boolean, paired: Boolean, notifications: Boolean = false, overlay: Boolean = false) {
+    val labels = if (controller) listOf("输入配对码", "配对成功", "开启通知", "准备完成")
+        else listOf("配对家人", "开启通知", "开启悬浮窗", "准备完成")
+    val done = if (controller) when { !paired -> 0; !notifications -> 2; else -> 4 }
+        else when { !paired -> 0; !notifications -> 1; !overlay -> 2; else -> 4 }
+    AssistCard {
+        Text("首次设置", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Ui.TextPrimary)
+        labels.forEachIndexed { index, label ->
+            val completed = index < done
+            val tint by animateColorAsState(if (completed) Ui.GreenText else if (index == done) Ui.PrimaryDark else Ui.TextSecondary, label = "stepColor")
+            Row(Modifier.fillMaxWidth().padding(top = 12.dp).semantics(mergeDescendants = true) {
+                stateDescription = if (completed) "已完成" else if (index == done) "当前步骤" else "尚未完成"
+            }, verticalAlignment = Alignment.CenterVertically) {
+                SpringFeedback(completed) {
+                    Box(Modifier.size(30.dp).clip(CircleShape).background(tint.copy(alpha = 0.12f)), contentAlignment = Alignment.Center) {
+                        if (completed) GlyphIcon(Glyph.Check, tint, Modifier.size(18.dp))
+                        else Text("${index + 1}", fontSize = 16.sp, color = tint)
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+                Text(label, color = tint, fontSize = 18.sp)
+            }
+        }
+    }
+}
+
+@Composable
+fun CopyDoneButton(label: String, enabled: Boolean = true, copy: () -> Unit) {
+    var copied by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf(false) }
+    LaunchedEffect(copied) { if (copied) { delay(2500); copied = false } }
+    Column {
+        ActionButton(if (copied) "✓ 已复制" else label, onClick = {
+            try { copy(); copied = true; error = false } catch (_: Exception) { error = true }
+        }, enabled = enabled, outlined = true, modifier = Modifier.fillMaxWidth())
+        if (error) NoticeBar("复制失败，请重试", tone = Tone.Danger)
+    }
+}
+
+@Composable
+fun ReceiveControl(checked: Boolean, onChange: (Boolean) -> Unit) {
+    AssistCard {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("接收协助", fontSize = 20.sp, color = Ui.TextPrimary)
+                AnimatedContent(checked, label = "receiveState") { enabled ->
+                    Text(if (enabled) "已开启，准备情况见上方" else "已关闭，需要时再打开", fontSize = 14.sp, color = Ui.TextSecondary)
+                }
+            }
+            Switch(checked, onChange, modifier = Modifier.semantics { stateDescription = if (checked) "接收已开启" else "接收已关闭" })
+        }
+    }
+}
+
+@Composable
+fun ExpandableSection(title: String, summary: String, content: @Composable () -> Unit) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val angle by animateFloatAsState(if (expanded) 90f else 0f, spring(dampingRatio = 0.65f), label = "expandArrow")
+    Column {
+        TextButton(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)
+            .semantics { stateDescription = if (expanded) "已展开" else "已收起" }) {
+            Column(Modifier.weight(1f)) {
+                Text(title, fontSize = 20.sp, color = Ui.TextPrimary, fontWeight = FontWeight.Bold)
+                Text(summary, fontSize = 14.sp, color = Ui.TextSecondary)
+            }
+            GlyphIcon(Glyph.Chevron, Ui.PrimaryDark, Modifier.size(22.dp).graphicsLayer { rotationZ = angle })
+        }
+        AnimatedVisibility(expanded) { Column { content() } }
+    }
+}
+
+@Preview(showBackground = true, widthDp = 360)
+@Composable
+private fun HomeReadyPreview() = AssistTheme {
+    Column(Modifier.background(Ui.Bg).padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Text("允许家人帮助我", fontSize = 24.sp, color = Ui.TextPrimary)
+        StatusCard(AssistanceStatus("已准备好接收协助", "家人发起请求后，点击同意并完成系统授权。", StatusTone.Ready))
+        ReceiveControl(true, {})
+        ActionButton("设置与帮助", {}, Modifier.fillMaxWidth(), outlined = true)
+    }
+}
+
+@Preview(showBackground = true, widthDp = 320, fontScale = 1.5f)
+@Composable
+private fun HomeWaitingPreview() = AssistTheme {
+    Column(Modifier.background(Ui.Bg).padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        StatusCard(AssistanceStatus("等待对方同意", "对方需要先同意共享屏幕。等待期间可以取消请求。", StatusTone.Waiting))
+        ActionButton("取消请求", {}, Modifier.fillMaxWidth(), outlined = true)
+    }
+}
+
+@Preview(showBackground = true, widthDp = 360)
+@Composable
+private fun SetupPreview() = AssistTheme { SetupSteps(false, true, true, false) }
 
 /** 一行提示条。不用整张卡片，用于"未连接""对方离线"这类状态说明。 */
 @Composable
