@@ -6,8 +6,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
+import androidx.activity.SystemBarStyle
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.runtime.DisposableEffect
@@ -18,7 +17,6 @@ import android.os.SystemClock
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -36,7 +34,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -64,15 +61,12 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lcw.assist.ui.AssistDialog
 import com.lcw.assist.ui.AssistTheme
-import com.lcw.assist.ui.ToolIcon
-import com.lcw.assist.ui.ToolKind
 import com.lcw.assist.ui.Ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -96,7 +90,10 @@ import kotlin.math.sin
 class AssistActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+        )
         setContent { AssistTheme { LiveScreen { finish() } } }
     }
 
@@ -131,6 +128,7 @@ fun LiveScreen(onEnd: () -> Unit) {
     val recovering by Link.recovering.collectAsState()
     val age by Link.frameAge.collectAsState()
     val rtt by Link.rtt.collectAsState()
+    val decodeMs by Link.decodeMs.collectAsState()
     val quality by Link.quality.collectAsState()
     val auto by Link.qualityAuto.collectAsState()
     var bitmap by remember { mutableStateOf<Bitmap?>(null) }
@@ -235,7 +233,7 @@ fun LiveScreen(onEnd: () -> Unit) {
             }
         }
         if (full) Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.Center) {
-            SpringFeedback(full) { MiniChip("显示工具") { full = false } }
+            MiniChip("显示工具") { full = false }
         } else Column(Modifier.fillMaxWidth().padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             PriorityToolbar(tool, snapshot.persist, readyToDraw && !showEnd, snapshot.strokes.isNotEmpty(),
                 onTool = { tool = it },
@@ -248,7 +246,7 @@ fun LiveScreen(onEnd: () -> Unit) {
         ModalBottomSheet(onDismissRequest = { showTools = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Ui.Bg) {
             ToolOptions(tool, color, snapshot.persist, quality, auto, readyToDraw,
-                "网络往返 ${rtt}ms\n画面传输 ${age}ms\n解码 ${Link.decodeMs.value}ms",
+                "网络往返 ${rtt}ms\n画面传输 ${age}ms\n解码 ${decodeMs}ms",
                 onTool = { tool = it; showTools = false }, onColor = { color = it },
                 onPersist = { Link.sendPersist(it) }, onQuality = { tier, automatic -> Link.setQuality(tier, automatic) },
                 onClear = { Link.sendClear() })
@@ -270,12 +268,14 @@ private fun MiniChip(text: String, selected: Boolean = false, onClick: () -> Uni
             .semantics { this.selected = selected }
             .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
-        Text(
-            text,
-            color = Color.White,
-            fontSize = 16.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-        )
+        SpringFeedback(text) {
+            Text(
+                text,
+                color = Color.White,
+                fontSize = 20.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            )
+        }
     }
 }
 

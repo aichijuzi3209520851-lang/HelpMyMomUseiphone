@@ -6,6 +6,13 @@ import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
@@ -69,6 +76,8 @@ class AssistanceFlowTest {
     @Test fun guideAndPairInputAreAccessible() {
         scenario = ActivityScenario.launch(MainActivity::class.java)
         compose.onNodeWithText("开始设置").performClick()
+        compose.onNodeWithText("我去帮助对方").assertIsDisplayed()
+        captureUi("dawn-after-role")
         compose.onNodeWithText("我去帮助对方").performClick()
         compose.onNode(androidx.compose.ui.test.hasContentDescription("配对码输入框")).performTextInput("123456")
         compose.waitUntil(3000) { transport.claims == 1 }
@@ -176,6 +185,70 @@ class AssistanceFlowTest {
         compose.waitUntil(6000) { Link.session.value == Session.REQUESTED }
         main { assertNotEquals(old,Link.sid); assertTrue(LinkService.running) }
     }
+    @Test fun liveSheetBlocksInkAndBackKeepsAssistance() {
+        launchPaired(); request(); receive("accept"); receive("ready")
+        val bitmap = android.graphics.Bitmap.createBitmap(100, 200, android.graphics.Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(android.graphics.Color.rgb(243, 232, 215))
+        val jpeg = java.io.ByteArrayOutputStream().also { bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, it) }.toByteArray()
+        bitmap.recycle()
+        main {
+            transport.receive(JSONObject().put("t","meta").put("sid",Link.sid).put("w",100).put("h",200)
+                .put("dw",100).put("dh",200).put("rev",1).put("frameFloor",1))
+            transport.videoBytes(java.nio.ByteBuffer.allocate(12 + jpeg.size).putInt(1).putLong(System.currentTimeMillis()).put(jpeg).array())
+        }
+        compose.waitUntil(6000) { compose.onAllNodesWithContentDescription("对方屏幕").fetchSemanticsNodes().isNotEmpty() }
+        captureUi("dawn-live")
+        compose.onNodeWithContentDescription("对方屏幕").performTouchInput { swipe(centerLeft, centerRight, 200) }
+        var inkBefore = 0
+        main { inkBefore = transport.sent.count { it.optString("t") == "ink" }; assertTrue(inkBefore > 0) }
+        compose.onNodeWithText("更多", substring = true).performClick()
+        compose.onNodeWithText("协助工具").assertIsDisplayed()
+        captureUi("dawn-tools")
+        compose.onNodeWithText("高清").performScrollTo().performClick()
+        main { assertFalse(Link.qualityAuto.value); assertEquals("good",Link.quality.value)
+            assertEquals(inkBefore,transport.sent.count { it.optString("t") == "ink" }) }
+        instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+        compose.waitUntil(4000) { compose.onAllNodesWithText("协助工具").fetchSemanticsNodes().isEmpty() }
+        compose.onNodeWithText("全屏查看").performClick()
+        compose.onNodeWithText("显示工具").assertIsDisplayed()
+        compose.onNodeWithText("结束协助").assertIsDisplayed()
+        instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+        compose.waitUntil(4000) { runCatching { compose.onNodeWithText("全屏查看").assertIsDisplayed() }.isSuccess }
+        compose.onNodeWithText("全屏查看").assertIsDisplayed()
+        main { assertEquals(Session.LIVE,Link.session.value) }
+        instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+        compose.waitUntil(4000) { runCatching { compose.onNodeWithText("返回看屏").assertIsDisplayed() }.isSuccess }
+        compose.onNodeWithText("返回看屏").assertIsDisplayed()
+        main { assertEquals(Session.LIVE,Link.session.value); assertTrue(LinkService.running) }
+        captureUi("dawn-controller")
+    }
+
+    @Test fun failedUnpairIsVisibleOutsideCollapsedAdvancedSettings() {
+        launchPaired()
+        captureUi("dawn-home")
+        compose.onNodeWithText("设置与帮助").performClick()
+        captureUi("dawn-settings")
+        compose.onNodeWithText("高级设置").performScrollTo().performClick()
+        compose.onNodeWithText("解除配对").performScrollTo().performClick()
+        // 对话框中同名确认按钮是最后一个节点。
+        compose.onAllNodesWithText("解除配对")[compose.onAllNodesWithText("解除配对").fetchSemanticsNodes().lastIndex].performClick()
+        compose.waitUntil(6000) { transport.unpairs == 1 && !Link.unpairing.value }
+        compose.onNodeWithText("解除配对 未完成，配对数据已保留，请检查网络后重试。").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("解除配对？").assertDoesNotExist()
+        main { assertTrue(Link.paired.value) }
+    }
+
+    private fun captureUi(name: String) {
+        if (InstrumentationRegistry.getArguments().getString("screenshots") != "true") return
+        compose.waitForIdle()
+        // 系统截图需等待 Surface 合成，避免记录到上一页的过渡帧；不参与业务超时测试。
+        instrumentation.waitForIdleSync()
+        Thread.sleep(400)
+        instrumentation.uiAutomation.takeScreenshot()?.let { bmp ->
+            java.io.File(context.getExternalFilesDir(null), "$name.png").outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it) }
+            bmp.recycle()
+        }
+    }
     @Test fun projectionUsesSystemConsentAndSurvivesTenRotations() {
         org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("projection") == "true")
         launchPaired("helpee")
@@ -205,7 +278,7 @@ class AssistanceFlowTest {
         launchPaired()
         main { Link.prefs.role = "helpee"; assertEquals("controller",Link.prefs.role); Link.prefs.host = "other.invalid"; assertEquals("127.0.0.1",Link.prefs.host) }
         compose.onNodeWithText("设置与帮助").performClick()
-        compose.onNodeWithText("解除配对后可改").assertExists()
+        compose.onNodeWithText("解除配对后可改", substring = true).assertExists()
     }
     @Test fun staleControlCallbacksDoNotMutateNewConnection() {
         launchPaired(); val old = transport.receive

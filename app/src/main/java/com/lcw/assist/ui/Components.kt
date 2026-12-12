@@ -40,7 +40,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalContext
+import androidx.activity.compose.LocalActivity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.stateDescription
@@ -309,7 +309,7 @@ enum class Tone { Info, Warn, Danger, Ok }
 /** 只在可见界面播放反馈；Animatable 同时遵循 Compose 的系统动画时长缩放。 */
 @Composable
 fun SpringFeedback(key: Any, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-    val activity = LocalContext.current as? ComponentActivity
+    val activity = LocalActivity.current as? ComponentActivity
     var visible by remember { mutableStateOf(activity == null || activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
     DisposableEffect(activity) {
         val observer = LifecycleEventObserver { _, _ -> visible = activity?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) ?: true }
@@ -339,8 +339,10 @@ fun ActionButton(
     val scale by animateFloatAsState(if (pressed) 0.97f else 1f,
         if (pressed) tween(100) else spring(dampingRatio = 0.6f, stiffness = 550f), label = "buttonPress")
     val text: @Composable () -> Unit = {
-        Text(label, fontSize = 20.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center,
-            modifier = Modifier.graphicsLayer { scaleX = scale; scaleY = scale })
+        SpringFeedback(label) {
+            Text(label, fontSize = 20.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center,
+                modifier = Modifier.graphicsLayer { scaleX = scale; scaleY = scale })
+        }
     }
     if (outlined) OutlinedButton(onClick, modifier.heightIn(min = 56.dp), enabled = enabled,
         shape = Ui.ChipShape, interactionSource = interaction) { text() }
@@ -384,11 +386,11 @@ fun StatusCard(status: AssistanceStatus, modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun SetupSteps(controller: Boolean, paired: Boolean, notifications: Boolean = false, overlay: Boolean = false) {
+fun SetupSteps(controller: Boolean, paired: Boolean, notifications: Boolean = false, overlay: Boolean = false, ready: Boolean = false) {
     val labels = if (controller) listOf("输入配对码", "配对成功", "开启通知", "准备完成")
         else listOf("配对家人", "开启通知", "开启悬浮窗", "准备完成")
-    val done = if (controller) when { !paired -> 0; !notifications -> 2; else -> 4 }
-        else when { !paired -> 0; !notifications -> 1; !overlay -> 2; else -> 4 }
+    val done = if (controller) when { !paired -> 0; !notifications -> 2; !ready -> 3; else -> 4 }
+        else when { !paired -> 0; !notifications -> 1; !overlay -> 2; !ready -> 3; else -> 4 }
     AssistCard {
         Text("首次设置", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Ui.TextPrimary)
         labels.forEachIndexed { index, label ->
@@ -405,6 +407,13 @@ fun SetupSteps(controller: Boolean, paired: Boolean, notifications: Boolean = fa
                 }
                 Spacer(Modifier.width(12.dp))
                 Text(label, color = tint, fontSize = 18.sp)
+            }
+            if (index < labels.lastIndex) {
+                val progress by animateFloatAsState(if (completed) 1f else 0f, spring(dampingRatio = 0.7f), label = "stepLine")
+                Canvas(Modifier.padding(start = 14.dp).width(2.dp).height(10.dp)) {
+                    drawLine(Ui.Border, Offset(size.width / 2, 0f), Offset(size.width / 2, size.height), size.width)
+                    drawLine(Ui.GreenText, Offset(size.width / 2, 0f), Offset(size.width / 2, size.height * progress), size.width)
+                }
             }
         }
     }
@@ -433,7 +442,8 @@ fun ReceiveControl(checked: Boolean, onChange: (Boolean) -> Unit) {
                     Text(if (enabled) "已开启，准备情况见上方" else "已关闭，需要时再打开", fontSize = 14.sp, color = Ui.TextSecondary)
                 }
             }
-            Switch(checked, onChange, modifier = Modifier.semantics { stateDescription = if (checked) "接收已开启" else "接收已关闭" })
+            Switch(checked, onChange, modifier = Modifier.semantics { stateDescription = if (checked) "接收已开启" else "接收已关闭" },
+                thumbContent = { SpringFeedback(checked) { GlyphIcon(if (checked) Glyph.Check else Glyph.Cross, Ui.TextPrimary, Modifier.size(16.dp)) } })
         }
     }
 }
@@ -473,6 +483,30 @@ private fun HomeWaitingPreview() = AssistTheme {
         StatusCard(AssistanceStatus("等待对方同意", "对方需要先同意共享屏幕。等待期间可以取消请求。", StatusTone.Waiting))
         ActionButton("取消请求", {}, Modifier.fillMaxWidth(), outlined = true)
     }
+}
+
+@Preview(showBackground = true, widthDp = 320, fontScale = 2f)
+@Composable
+private fun HomePausedPreview() = AssistTheme {
+    Column(Modifier.background(Ui.Bg).padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        StatusCard(AssistanceStatus("对方共享已暂停", "请联系对方解锁，并在手机上继续共享。", StatusTone.Attention))
+        ActionButton("结束协助", {}, Modifier.fillMaxWidth(), danger = true)
+    }
+}
+
+@Preview(showBackground = true, widthDp = 360)
+@Composable
+private fun HomeSharingPreview() = AssistTheme {
+    Column(Modifier.background(Ui.Bg).padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        StatusCard(AssistanceStatus("屏幕正在共享", "正在共享给家人，自己仍可正常操作手机。", StatusTone.Sharing))
+        ActionButton("结束协助", {}, Modifier.fillMaxWidth(), danger = true)
+    }
+}
+
+@Preview(showBackground = true, widthDp = 360)
+@Composable
+private fun HomeOfflinePreview() = AssistTheme {
+    StatusCard(AssistanceStatus("尚未连接服务器", "请检查本机网络，连接恢复后再发起协助。", StatusTone.Attention), Modifier.padding(20.dp))
 }
 
 @Preview(showBackground = true, widthDp = 360)

@@ -39,7 +39,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -49,7 +48,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.material3.Switch
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.foundation.layout.heightIn
@@ -426,7 +424,7 @@ private fun RoleCard(
     onClick: () -> Unit,
     icon: @Composable () -> Unit,
 ) {
-    val bg = if (primary) Ui.Primary else Ui.Secondary
+    val bg = if (primary) Ui.PrimaryDark else Ui.Secondary
     Card(
         Modifier
             .fillMaxWidth()
@@ -795,7 +793,7 @@ private fun HelpeeHome(onSettings: () -> Unit, setup: Boolean, onSetupDone: () -
         }
         ReceiveControl(receiving) { Link.setReceiving(it) }
         if (setup && session == Session.IDLE) {
-            SetupSteps(false, true, perms.notif, perms.overlay)
+            SetupSteps(false, true, perms.notif, perms.overlay, ready)
             if (perms.notif && perms.overlay) ActionButton("完成设置", onSetupDone, Modifier.fillMaxWidth())
         }
         if (session == Session.IDLE && reason != null) NoticeBar(reasonText(reason!!), tone = Tone.Info)
@@ -845,7 +843,7 @@ private fun ControllerHome(onSettings: () -> Unit, setup: Boolean, onSetupDone: 
             }
         }
         if (setup && session == Session.IDLE) {
-            SetupSteps(true, true, perms.notif)
+            SetupSteps(true, true, perms.notif, ready = perms.notif && connection == ConnectionState.CONNECTED)
             if (perms.notif) ActionButton("完成设置", onSetupDone, Modifier.fillMaxWidth())
         }
         ActionButton("设置与帮助", onSettings, Modifier.fillMaxWidth(), outlined = true)

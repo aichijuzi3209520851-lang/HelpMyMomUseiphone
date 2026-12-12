@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -25,8 +24,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -38,11 +35,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -53,7 +53,6 @@ import com.lcw.assist.ui.Bullet
 import com.lcw.assist.ui.Glyph
 import com.lcw.assist.ui.GlyphBadge
 import com.lcw.assist.ui.GlyphIcon
-import com.lcw.assist.ui.HSplit
 import com.lcw.assist.ui.NoticeBar
 import com.lcw.assist.ui.SectionHeader
 import com.lcw.assist.ui.SettingRow
@@ -61,6 +60,10 @@ import com.lcw.assist.ui.Tone
 import com.lcw.assist.ui.ToolIcon
 import com.lcw.assist.ui.ToolKind
 import com.lcw.assist.ui.Ui
+import com.lcw.assist.ui.ExpandableSection
+import com.lcw.assist.ui.CopyDoneButton
+import com.lcw.assist.ui.ActionButton
+import com.lcw.assist.ui.ReceiveControl
 import kotlinx.coroutines.delay
 
 /**
@@ -76,6 +79,18 @@ fun SettingsScreen(onBack: () -> Unit, onReplayGuide: () -> Unit) {
     val role = Link.prefs.role
     var confirmUnpair by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
+    var pendingOperation by rememberSaveable { mutableStateOf("") }
+    var operationError by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(unpairing, pendingOperation) {
+        if (!unpairing && pendingOperation.isNotEmpty()) {
+            if (paired) {
+                operationError = "$pendingOperation 未完成，配对数据已保留，请检查网络后重试。"
+                confirmUnpair = false
+                confirmClear = false
+            }
+            pendingOperation = ""
+        }
+    }
 
     Column(
         Modifier
@@ -95,14 +110,12 @@ fun SettingsScreen(onBack: () -> Unit, onReplayGuide: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             ConnectionCard(connected)
+            operationError?.let { NoticeBar(it, tone = Tone.Danger) }
 
             SectionHeader("日常设置")
             if (Link.isHelpee && paired) {
                 val receiving by Link.receiveEnabled.collectAsState()
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("接收协助", fontSize = 20.sp, modifier = Modifier.weight(1f))
-                    androidx.compose.material3.Switch(receiving, { Link.setReceiving(it) })
-                }
+                ReceiveControl(receiving) { Link.setReceiving(it) }
             }
             AssistCard(padding = 6.dp) {
                 SettingRow(
@@ -112,21 +125,10 @@ fun SettingsScreen(onBack: () -> Unit, onReplayGuide: () -> Unit) {
                         "controller" -> "我去帮助对方"
                         "helpee" -> "我需要对方帮助"
                         else -> "还没选"
-                    },
+                    } + if (paired) " · 解除配对后可改" else " · 返回首页选择",
                     tint = Ui.Secondary,
-                ) {
-                    Text(if (paired) "解除配对后可改" else "返回首页选择", fontSize = 14.sp, color = Ui.TextTertiary)
-                }
-                if (paired) {
-                    HSplit(Modifier.padding(horizontal = 10.dp))
-                    SettingRow(
-                        glyph = Glyph.Cross,
-                        title = "解除配对",
-                        subtitle = if (unpairing) "正在解除配对，请稍候" else "之后需要重新输入 6 位数字",
-                        tint = Ui.Red,
-                        onClick = { if (!unpairing) confirmUnpair = true },
-                    )
-                }
+                )
+
             }
 
             SectionHeader("引导与帮助")
@@ -138,45 +140,37 @@ fun SettingsScreen(onBack: () -> Unit, onReplayGuide: () -> Unit) {
                     tint = Ui.Primary,
                     onClick = onReplayGuide,
                 )
-                HSplit(Modifier.padding(horizontal = 10.dp))
-                SettingRow(
-                    glyph = Glyph.Help,
-                    title = "复制排障信息",
-                    subtitle = "机型、版本、配对状态，贴给别人看",
-                    tint = Ui.Secondary,
-                    onClick = { copyDeviceInfo(ctx) },
-                )
+
             }
 
-            SectionHeader("后台运行建议")
-            AssistCard {
-                Text("省电、自启动及后台限制因手机系统而异。应用只能检查电池优化，不能确认厂商自启动开关是否已开启。", fontSize = 18.sp)
-                OutlinedButton(onClick = { ctx.startActivity(Perms.intentFor(ctx, "battery")) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("查看电池优化", fontSize = 18.sp) }
-                Text("小米／HyperOS：在应用详情中查找自启动和省电策略；找不到时，请在系统设置搜索本应用。具体名称以本机为准。", fontSize = 14.sp)
-                OutlinedButton(onClick = { ctx.startActivity(Perms.intentFor(ctx, "details")) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("打开应用详情", fontSize = 18.sp) }
+            ExpandableSection("后台运行建议", "省电和自启动可能影响后台连接，点击查看设置步骤") {
+                AssistCard {
+                    Text("应用只能检查电池优化，不能确认厂商自启动开关是否已开启。", fontSize = 18.sp)
+                    ActionButton("查看电池优化", { ctx.startActivity(Perms.intentFor(ctx, "battery")) }, Modifier.fillMaxWidth(), outlined = true)
+                    Spacer(Modifier.height(12.dp))
+                    Text("小米／HyperOS：在应用详情中查找自启动和省电策略；找不到时，在系统设置搜索本应用。具体名称以本机为准。", fontSize = 16.sp, color = Ui.TextSecondary)
+                    ActionButton("打开应用详情", { ctx.startActivity(Perms.intentFor(ctx, "details")) }, Modifier.fillMaxWidth(), outlined = true)
+                }
             }
-            SectionHeader("诊断数据")
-            AssistCard(padding = 6.dp) {
-                SettingRow(
-                    glyph = Glyph.Bell,
-                    title = "导出运行日志",
-                    subtitle = "发给开发者定位问题",
-                    tint = Ui.Secondary,
-                    onClick = { Logx.share(ctx) },
-                )
-                HSplit(Modifier.padding(horizontal = 10.dp))
-                SettingRow(
-                    glyph = Glyph.Cross,
-                    title = "清空本机数据",
-                    subtitle = "角色、配对、服务器地址全部重置",
-                    tint = Ui.Red,
-                    onClick = { if (!unpairing) confirmClear = true },
-                )
+            ExpandableSection("诊断", if (connected) "服务器已连接 · 查看数据、复制信息和导出日志" else "服务器未连接 · 查看数据和导出日志") {
+                AssistCard {
+                    val session by Link.session.collectAsState()
+                    val connection by Link.connection.collectAsState()
+                    val rx by Link.rxFrames.collectAsState()
+                    val tx by Link.txFrames.collectAsState()
+                    val retries by Link.reconnectCount.collectAsState()
+                    Text("连接：$connection\n会话：$session\n收帧：$rx · 发帧：$tx · 重连：$retries", fontSize = 16.sp, color = Ui.TextSecondary)
+                    Spacer(Modifier.height(12.dp))
+                    CopyDoneButton("复制排障信息") { copyDeviceInfo(ctx) }
+                    ActionButton("导出运行日志", { Logx.share(ctx) }, Modifier.fillMaxWidth(), outlined = true)
+                }
             }
-
-            SectionHeader("高级设置")
-            Text("已配对时须先解除配对才能更换服务器。连接受内置证书与公钥固定约束，不能直接连接任意自建服务器。", fontSize = 14.sp)
-            ServerEditor()
+            ExpandableSection("高级设置", "服务器、解除配对、清空本机数据") {
+                Text("已配对时须先解除配对才能更换服务器。连接受内置证书与公钥固定约束，不能直接连接任意自建服务器。", fontSize = 14.sp, color = Ui.TextSecondary)
+                ServerEditor()
+                if (paired) ActionButton(if (unpairing) "正在解除配对…" else "解除配对", { confirmUnpair = true }, Modifier.fillMaxWidth(), enabled = !unpairing, outlined = true)
+                ActionButton("清空本机数据", { confirmClear = true }, Modifier.fillMaxWidth(), enabled = !unpairing, danger = true)
+            }
             SectionHeader("关于")
             AssistCard {
                 Text(
@@ -207,7 +201,7 @@ fun SettingsScreen(onBack: () -> Unit, onReplayGuide: () -> Unit) {
             text = "解除后对方无法再发起协助，需要重新输入 6 位数字配对。",
             confirm = if (unpairing) "正在解除配对…" else "解除配对",
             danger = true,
-            onConfirm = { Link.unpair { confirmUnpair = false } },
+            onConfirm = { operationError = null; pendingOperation = "解除配对"; Link.unpair { confirmUnpair = false } },
             onDismiss = { confirmUnpair = false },
         )
     }
@@ -218,6 +212,7 @@ fun SettingsScreen(onBack: () -> Unit, onReplayGuide: () -> Unit) {
             confirm = if (unpairing) "正在解除配对…" else "清空",
             danger = true,
             onConfirm = {
+                operationError = null; pendingOperation = "清空数据"
                 Link.reset { confirmClear = false; onBack() }
             },
             onDismiss = { confirmClear = false },
@@ -235,7 +230,8 @@ private fun SettingsTopBar(onBack: () -> Unit) {
             Modifier
                 .size(48.dp)
                 .clip(CircleShape)
-                .clickable(onClick = onBack),
+                .clickable(onClick = onBack)
+                .semantics { contentDescription = "返回" },
             contentAlignment = Alignment.Center,
         ) {
             // 用回退箭头（指向左），不要用 Chevron（指向右，看着像前进）
@@ -267,7 +263,7 @@ private fun ConnectionCard(connected: Boolean) {
                     if (connected) "已连上服务器" else "未连上服务器",
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
-                    color = if (connected) Ui.Green else Color(0xFF8A6200),
+                    color = if (connected) Ui.GreenText else Color(0xFF805900),
                 )
                 Text(
                     Link.prefs.host + ":" + Link.prefs.port,
@@ -284,7 +280,7 @@ private fun ConnectionCard(connected: Boolean) {
     }
 }
 
-/** 服务器编辑器：落地在设置页里，不再折叠。 */
+/** 服务器编辑器位于高级设置中，已配对时不可编辑。 */
 @Composable
 private fun ServerEditor() {
     var host by remember { mutableStateOf(Link.prefs.host) }
@@ -326,33 +322,17 @@ private fun ServerEditor() {
             modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Button(
-                onClick = {
-                    if (Link.prefs.paired) return@Button
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            ActionButton(if (saved) "已保存" else "保存并重连", {
+                if (!Link.prefs.paired) {
                     Link.cancelPair()
                     Link.prefs.host = host.trim()
                     Link.prefs.port = port.toIntOrNull() ?: 443
                     Link.reconnect()
                     saved = true
-                },
-                enabled = !paired && valid && dirty,
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Ui.Primary),
-                modifier = Modifier.weight(1f).height(48.dp),
-            ) {
-                Text(
-                    if (saved) "已保存" else "保存并重连",
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-            OutlinedButton(
-                onClick = { Link.reconnect() },
-                enabled = valid,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.height(48.dp),
-            ) { Text("重连", fontSize = 15.sp) }
+                }
+            }, Modifier.fillMaxWidth(), enabled = !paired && valid && dirty)
+            ActionButton("重连", { Link.reconnect() }, Modifier.fillMaxWidth(), enabled = valid, outlined = true)
         }
         Spacer(Modifier.height(10.dp))
         NoticeBar(
@@ -367,7 +347,6 @@ private fun copyDeviceInfo(ctx: Context) {
     val info = diagnostics(ctx)
     val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     cm.setPrimaryClip(ClipData.newPlainText("diag", info))
-    Link.emitToast("已复制排障信息")
 }
 
 fun diagnostics(ctx: Context): String = buildString {

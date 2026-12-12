@@ -59,7 +59,7 @@ object Ui {
     val GreenBg = Color(0xFFE3F3EB)
     val Amber = Color(0xFFD69A00)
     val AmberBg = Color(0xFFFBF0D9)
-    val Red = Color(0xFFD64545)
+    val Red = Color(0xFFBD3434)
     val RedBg = Color(0xFFFBE9E7)
 
     val Bg = Color(0xFFFAF7F2)
