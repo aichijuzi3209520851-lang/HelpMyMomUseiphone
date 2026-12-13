@@ -1,0 +1,8 @@
+[Unit]
+Description=Local socket for authenticated Assist TURN tunnels
+[Socket]
+ListenStream=/run/assist-turn.sock
+SocketUser=admin
+SocketMode=0600
+[Install]
+WantedBy=sockets.target

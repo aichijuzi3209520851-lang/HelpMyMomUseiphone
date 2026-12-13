@@ -34,7 +34,7 @@ fun OnboardingScreen(onDone: () -> Unit) {
         Text("一起看屏，轻松帮忙", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Ui.TextPrimary)
         Text("家人看着你的屏幕，画圈指路。", fontSize = 18.sp, color = Ui.TextSecondary)
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            listOf(Glyph.Shield to "每次共享，都需你同意", Glyph.Person to "手机由你自己操作", Glyph.Cross to "随时可以停止共享").forEach { (icon, label) ->
+            listOf(Glyph.Shield to "每次共享，都需你同意", Glyph.Person to "可单独允许家人代操作", Glyph.Cross to "随时可以停止共享").forEach { (icon, label) ->
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     GlyphIcon(icon, Ui.PrimaryDark, Modifier.size(24.dp))
                     Text(label, fontSize = 18.sp, color = Ui.TextPrimary)

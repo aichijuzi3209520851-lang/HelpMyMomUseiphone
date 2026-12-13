@@ -118,17 +118,22 @@ private const val FADE_MS = 3000L
 @Composable
 fun LiveScreen(onEnd: () -> Unit) {
     val session by Link.session.collectAsState()
-    val frame by Link.frames.collectAsState()
     val meta by Link.meta.collectAsState()
     val snapshot by Link.annotations.collectAsState()
     val recovering by Link.recovering.collectAsState()
+    val rtc by Link.rtc.collectAsState()
+    val videoSize by Link.rtcSize.collectAsState()
+    val route by Link.route.collectAsState()
+    val stats by Link.videoStats.collectAsState()
     val age by Link.frameAge.collectAsState()
     val rtt by Link.rtt.collectAsState()
     val decodeMs by Link.decodeMs.collectAsState()
     val quality by Link.quality.collectAsState()
     val auto by Link.qualityAuto.collectAsState()
-    var bitmap by remember { mutableStateOf<Bitmap?>(null) }
     val sid = Link.sid
+    var bitmap by remember(sid, meta?.rev) { mutableStateOf<Bitmap?>(null) }
+    val allowed by Link.control.collectAsState()
+    var operating by remember(sid, allowed) { mutableStateOf(allowed) }
     var tool by rememberSaveable(sid) { mutableStateOf(Link.TOOL_PEN) }
     var color by rememberSaveable(sid) { mutableStateOf(Link.COLOR_RED) }
     var showEnd by remember { mutableStateOf(false) }
@@ -143,12 +148,13 @@ fun LiveScreen(onEnd: () -> Unit) {
         onDispose { activity.lifecycle.removeObserver(observer) }
     }
     LaunchedEffect(session) { if (session == Session.IDLE) onEnd() }
-    LaunchedEffect(frame, visible) {
+    LaunchedEffect(visible, sid, meta?.rev) {
         if (!visible) return@LaunchedEffect
-        val bytes = frame
-        bitmap = if (bytes == null) null else withContext(Dispatchers.Default) {
-            val start = SystemClock.elapsedRealtime()
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size).also { Link.recordDecode(SystemClock.elapsedRealtime() - start) }
+        Link.frames.collect { bytes ->
+            bitmap = if (bytes == null) null else withContext(Dispatchers.Default) {
+                val start = SystemClock.elapsedRealtime()
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size).also { Link.recordDecode(SystemClock.elapsedRealtime() - start) }
+            }
         }
     }
     LaunchedEffect(visible) {
@@ -160,12 +166,16 @@ fun LiveScreen(onEnd: () -> Unit) {
         }
     } }
     BackHandler(full && !showTools && !showEnd) { full = false }
-    val readyToDraw = visible && !recovering && session == Session.LIVE && bitmap != null && meta != null && meta!!.h > 0 &&
-        abs(bitmap!!.width.toFloat() / bitmap!!.height - meta!!.w.toFloat() / meta!!.h) < 0.03f
+    val imageSize = videoSize ?: bitmap?.let { it.width to it.height }
+    val readyToDraw = visible && !recovering && session == Session.LIVE && imageSize != null && meta != null && meta!!.h > 0 &&
+        abs(imageSize.first.toFloat() / imageSize.second - meta!!.w.toFloat() / meta!!.h) < 0.03f
     Column(Modifier.fillMaxSize().background(Ui.LiveBg).systemBarsPadding()) {
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text(when { recovering -> "画面已暂停，正在重连"; session == Session.PAUSED -> "对方共享已暂停"; bitmap == null -> "等待画面"; age > 450 -> "网络较慢"; else -> "连接正常" }, color = Color.White, fontSize = 16.sp)
+                Text(when { recovering -> "画面已暂停，正在重连"; session == Session.PAUSED -> "对方共享已暂停"; imageSize == null -> route.ifEmpty { "等待画面" }; rtc != null -> if (operating) "$route · 操作" else "$route · 标注"; age > 450 -> "网络较慢"; operating -> "兼容模式 · 操作"; else -> "兼容模式 · 标注" }, color = Color.White, fontSize = 16.sp)
+            }
+            if (allowed) androidx.compose.material3.TextButton({ operating = !operating }) {
+                Text(if (operating) "切到标注" else "切到操作", color = Color.White)
             }
             ViewModeButton(full) { full = !full }
             androidx.compose.material3.TextButton({ showEnd = true }, Modifier.heightIn(min = 48.dp).semantics { contentDescription = "结束协助" }) {
@@ -174,21 +184,47 @@ fun LiveScreen(onEnd: () -> Unit) {
         }
         val bmp = bitmap
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-            if (bmp == null) Text(if (session == Session.PAUSED) "等待对方解锁后继续共享" else "正在接通画面…", color = Color.White, fontSize = 18.sp)
+            if (imageSize == null) Text(if (session == Session.PAUSED) "等待对方解锁后继续共享" else "正在接通画面…", color = Color.White, fontSize = 18.sp)
             else {
-                val ratio = bmp.width.toFloat() / bmp.height
+                val ratio = imageSize.first.toFloat() / imageSize.second
                 val w = min(constraints.maxWidth.toFloat(), constraints.maxHeight * ratio)
                 val h = w / ratio
                 val density = LocalDensity.current
                 val m = meta
                 val canDraw = readyToDraw && !showTools && !showEnd
                 Box(Modifier.size(with(density) { w.toDp() }, with(density) { h.toDp() })
-                    .pointerInput(tool, color, canDraw, m?.rev, w, h, full) {
+                    .pointerInput(operating, tool, color, canDraw, m?.rev, w, h, full) {
                         if (!canDraw) return@pointerInput
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
                             fun norm(p: Offset) = Offset((p.x / size.width).coerceIn(0f, 1f), (p.y / size.height).coerceIn(0f, 1f))
                             val start = norm(down.position)
+                            if (operating) {
+                                var dragging = false
+                                var lastSent = 0L
+                                var end = start
+                                try {
+                                    while (true) {
+                                        val change = awaitPointerEvent().changes.singleOrNull() ?: break
+                                        if (change.id != down.id) break
+                                        change.consume()
+                                        val moved = (change.position - down.position).getDistance() >= viewConfiguration.touchSlop
+                                        end = if (dragging || moved) norm(change.position) else start
+                                        if (!change.pressed) {
+                                            if (!dragging) Link.gesture("touch", start.x, start.y, end.x, end.y, change.uptimeMillis - down.uptimeMillis)
+                                            break
+                                        }
+                                        if (Link.canDrag && (dragging || moved) && change.uptimeMillis - lastSent >= 35) {
+                                            Link.gesture(if (dragging) "dragMove" else "dragStart", start.x, start.y, end.x, end.y)
+                                            lastSent = change.uptimeMillis
+                                            dragging = true
+                                        }
+                                    }
+                                } finally {
+                                    if (dragging) Link.gesture("dragEnd", endX = end.x, endY = end.y)
+                                }
+                                return@awaitEachGesture
+                            }
                             var lastPoint = start
                             val id = Link.newStroke()
                             val revision = m?.rev
@@ -219,7 +255,22 @@ fun LiveScreen(onEnd: () -> Unit) {
                             } finally { flush(true); Link.sendPtr(lastPoint.x, lastPoint.y, false) }
                         }
                     }) {
-                    Image(bmp.asImageBitmap(), "对方屏幕", Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
+                    val stream = rtc
+                    if (stream != null) androidx.compose.runtime.key(stream) {
+                        androidx.compose.ui.viewinterop.AndroidView(
+                            factory = { context ->
+                                org.webrtc.SurfaceViewRenderer(context).apply {
+                                    init(RtcEngine.egl.eglBaseContext, null)
+                                    stream.sink = this
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize().semantics { contentDescription = "对方屏幕" },
+                            onRelease = { view ->
+                                if (stream.sink === view) stream.sink = null
+                                view.release()
+                            }
+                        )
+                    } else if (bmp != null) Image(bmp.asImageBitmap(), "对方屏幕", Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
                     Canvas(Modifier.fillMaxSize()) {
                         for (stroke in strokes) drawStroke(stroke, now, snapshot.persist)
                         snapshot.pointer?.let { p -> drawCircle(Color.White.copy(alpha = 0.5f), 14.dp.toPx(), Offset(p.x * size.width, p.y * size.height)) }
@@ -230,7 +281,13 @@ fun LiveScreen(onEnd: () -> Unit) {
                 }
             }
         }
-        if (!full) Column(Modifier.fillMaxWidth().padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (operating) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+            RemoteNavigation("back", "返回", readyToDraw)
+            androidx.compose.material3.TextButton({ showTools = true }) {
+                Text("画质与工具", color = Color(0xFF8CE9C1))
+            }
+            RemoteNavigation("home", "桌面", readyToDraw)
+        } else if (!full) Column(Modifier.fillMaxWidth().padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             PriorityToolbar(tool, snapshot.persist, readyToDraw && !showEnd, snapshot.strokes.isNotEmpty(),
                 onTool = { tool = it },
                 onUndo = { snapshot.strokes.lastOrNull()?.let { Link.sendUndo(it.id) } },
@@ -241,8 +298,8 @@ fun LiveScreen(onEnd: () -> Unit) {
         ModalBottomSheet(onDismissRequest = { showTools = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Ui.Bg) {
             ToolOptions(tool, color, snapshot.persist, quality, auto, readyToDraw,
-                "网络往返 ${rtt}ms\n画面传输 ${age}ms\n解码 ${decodeMs}ms",
-                onTool = { tool = it; showTools = false }, onColor = { color = it },
+                if (rtc != null) "$route\n$stats" else "兼容模式\n网络往返 ${rtt}ms\n画面传输 ${age}ms\n解码 ${decodeMs}ms",
+                onTool = { tool = it; operating = false; showTools = false }, onColor = { color = it },
                 onPersist = { Link.sendPersist(it) }, onQuality = { tier, automatic -> Link.setQuality(tier, automatic) },
                 onClear = { Link.sendClear() })
         }
@@ -325,5 +382,34 @@ private fun DrawScope.drawStroke(s: LocalStroke, now: Long, persist: Boolean) {
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun RemoteNavigation(action: String, label: String, enabled: Boolean) {
+    val tint = if (enabled) Color.White else Color.Gray
+    androidx.compose.material3.TextButton({ Link.gesture(action) }, enabled = enabled) {
+        Canvas(Modifier.size(20.dp)) {
+            val w = size.width
+            val outline = Path().apply {
+                if (action == "back") {
+                    moveTo(w * .68f, w * .12f)
+                    lineTo(w * .28f, w * .5f)
+                    lineTo(w * .68f, w * .88f)
+                } else {
+                    moveTo(w * .08f, w * .45f)
+                    lineTo(w * .5f, w * .1f)
+                    lineTo(w * .92f, w * .45f)
+                    lineTo(w * .84f, w * .45f)
+                    lineTo(w * .84f, w * .9f)
+                    lineTo(w * .16f, w * .9f)
+                    lineTo(w * .16f, w * .45f)
+                    close()
+                }
+            }
+            drawPath(outline, tint, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+        }
+        Spacer(Modifier.width(6.dp))
+        Text(label, color = tint, fontSize = 18.sp)
     }
 }

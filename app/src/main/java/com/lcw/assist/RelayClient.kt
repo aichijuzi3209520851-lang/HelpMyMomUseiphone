@@ -91,7 +91,7 @@ internal class RelayClient(private val prefs: Prefs) : RelayTransport {
             }
     }
 
-    private fun base(): String {
+    internal fun base(): String {
         val scheme = "https"
         return "$scheme://${prefs.host}:${prefs.port}/assist"
     }
@@ -197,6 +197,7 @@ internal class RelayClient(private val prefs: Prefs) : RelayTransport {
      * 4001（令牌失效）/ 4002（被同设备新连接顶替）/ 4003（已解除配对）不再重连。
      */
     override fun autoReconnectCtl(
+        token: String?,
         shouldReconnect: () -> Boolean,
         onOpen: (WebSocket) -> Unit,
         onText: (JSONObject) -> Unit,
@@ -208,7 +209,6 @@ internal class RelayClient(private val prefs: Prefs) : RelayTransport {
         scope.launch {
             var retry = 0
             while (alive.get() && isActive && shouldReconnect()) {
-                val token = prefs.token
                 if (token.isNullOrEmpty()) {
                     onClosed(4001, "尚未配对")
                     return@launch

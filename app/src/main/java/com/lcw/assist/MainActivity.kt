@@ -131,7 +131,7 @@ class MainActivity : ComponentActivity() {
             override fun handleOnBackPressed() {
                 if (Link.prefs.role != null && !Link.prefs.paired) {
                     if (Link.session.value == Session.LIVE && Link.isHelpee) {
-                        Link.emitToast("协助中，屏幕右边的 ✕ 可以结束")
+                        Link.emitToast("协助中，点击屏幕右侧红色按钮即可结束")
                     } else {
                         Link.prefs.role = null
                         recreate()
@@ -185,9 +185,12 @@ fun Root() {
         }
     }
 
-    if ((showSettings || !onboarded) && Link.isHelpee && session == Session.REQUESTED) {
-        AlertDialog(onDismissRequest = {}, title = { Text("对方想帮你看屏幕") },
-            text = { Text("同意后还需要完成系统屏幕共享授权。", fontSize = 18.sp) },
+    LaunchedEffect(session) {
+        if (Link.isHelpee && session == Session.REQUESTED) showSettings = false
+    }
+    if (!onboarded && Link.isHelpee && session == Session.REQUESTED) {
+        AlertDialog(onDismissRequest = {}, title = { Text("${Link.peerName.value} 想帮你看屏幕") },
+            text = { Text("${Link.sharingNotice}同意后还需要完成系统屏幕共享授权。", fontSize = 18.sp) },
             confirmButton = { TextButton(onClick = {
                 ctx.startActivity(Intent(ctx, CaptureActivity::class.java).setAction(CaptureActivity.ACTION_ACCEPT).putExtra("sid", Link.sid))
             }) { Text("同意共享屏幕", fontSize = 20.sp) } },
@@ -216,6 +219,9 @@ fun Root() {
         return
     }
 
+    var adding by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(session, paired) { if (session != Session.IDLE || !paired) adding = false }
+    androidx.activity.compose.BackHandler(adding) { adding = false }
     val canGoBack = role != null
     Box(
         Modifier
@@ -228,13 +234,15 @@ fun Root() {
                 TopBar(
                     title = if (role == "controller") "帮助家人" else "请家人帮忙",
                     onBack = {
-                        if (!paired) { Link.prefs.role = null; role = null } else (ctx as? android.app.Activity)?.finish()
+                        if (adding) adding = false else if (!paired) { Link.prefs.role = null; role = null } else (ctx as? android.app.Activity)?.finish()
                     },
-                    onSettings = { showSettings = true },
+                    onSettings = { adding = false; showSettings = true },
                 )
             }
+            if (paired && !adding && session == Session.IDLE) FamilyBar(profileRevision) { adding = true }
             Box(Modifier.weight(1f)) {
                 when {
+                    adding && session == Session.IDLE -> if (Link.isController) ClaimScreen { adding = false } else PairScreen { adding = false }
                     role == null -> RoleScreen(
                         onPick = { r ->
                             setupActive = true
@@ -242,7 +250,7 @@ fun Root() {
                             role = r
 
                         },
-                        onSettings = { showSettings = true },
+                        onSettings = { adding = false; showSettings = true },
                     )
                     !paired -> if (Link.isController) ClaimScreen()
                     else PairScreen()
@@ -405,6 +413,56 @@ private fun RoleCard(
     }
 }
 
+@Composable
+private fun FamilyBar(revision: Int, add: () -> Unit) {
+    val people = remember(revision) { Link.prefs.family() }
+    val online by Link.onlineFamily.collectAsState()
+    val activeOnline by Link.peerOnline.collectAsState()
+    val busy by Link.unpairing.collectAsState()
+    var show by remember { mutableStateOf(false) }
+    var remove by remember { mutableStateOf<Prefs.Family?>(null) }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+        TextButton(onClick = { show = true }, enabled = !busy) { Text("我的家人（${people.size}）", fontSize = 17.sp) }
+        TextButton(onClick = add, enabled = !busy) { Text("＋ 添加家人", fontSize = 17.sp) }
+    }
+    if (show) AlertDialog(onDismissRequest = { show = false },
+        title = { Text("我的家人") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(if (Link.isHelpee) "开启接收后，每位家人都能发来请求，一次只接受一人。" else "选择本次要帮助的家人。")
+                people.forEachIndexed { index, person ->
+                    val status = when {
+                        index == 0 -> if (activeOnline) "在线" else "离线"
+                        Link.isController -> "点击切换"
+                        person.id in online -> "在线"
+                        else -> "离线"
+                    }
+                    Text("${person.name} · ${person.id.takeLast(4)}", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        TextButton(enabled = index != 0 && Link.isController, onClick = { Link.choose(person); show = false }) {
+                            Text(if (index == 0) "当前 · $status" else status)
+                        }
+                        TextButton(onClick = { remove = person }) { Text("解除配对", color = Color(0xFFB42318)) }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { show = false }) { Text("完成") } })
+    remove?.let { person ->
+        AlertDialog(onDismissRequest = { remove = null }, title = { Text("解除与${person.name}的配对？") },
+            text = { Text("其余家人仍会保留。再次添加需要新的配对码。") },
+            confirmButton = { TextButton(onClick = {
+                if (person in Link.prefs.family()) {
+                    Link.choose(person)
+                    Link.unpair {}
+                }
+                show = false
+                remove = null
+            }) { Text("确认解除", color = Color(0xFFB42318)) } },
+            dismissButton = { TextButton(onClick = { remove = null }) { Text("取消") } })
+    }
+}
+
 // ---------------------------------------------------------------------- 配对码小件
 
 @Composable
@@ -451,7 +509,7 @@ private fun DigitBoxes(
 // ---------------------------------------------------------------------- 配对（被协助端出示）
 
 @Composable
-private fun PairScreen() {
+private fun PairScreen(done: () -> Unit = {}) {
     val ctx = LocalContext.current
     var code by remember { mutableStateOf("") }
     var err by remember { mutableStateOf<String?>(null) }
@@ -462,7 +520,7 @@ private fun PairScreen() {
         err = null
         val cancel = Link.pair(
             onCode = { c, exp -> code = c; remaining = exp },
-            onDone = {},
+            onDone = done,
             onError = { m -> err = m },
         )
         onDispose { cancel() }
@@ -508,7 +566,7 @@ private fun PairScreen() {
 // ---------------------------------------------------------------------- 配对（协助端输入）
 
 @Composable
-private fun ClaimScreen() {
+private fun ClaimScreen(done: () -> Unit = {}) {
     val ctx = LocalContext.current
     var code by remember { mutableStateOf("") }
     var err by remember { mutableStateOf<String?>(null) }
@@ -522,7 +580,7 @@ private fun ClaimScreen() {
         busy = true
         cancelClaim = Link.claim(
             code,
-            onDone = { busy = false },
+            onDone = { busy = false; done() },
             onError = { m ->
                 busy = false
                 err = if (m.contains("404")) "配对码不对，或者已经过期" else "配对失败：$m"
@@ -702,7 +760,16 @@ private fun HelpeeHome(setup: Boolean, onSetupDone: () -> Unit) {
         SessionWait(timing)
         when (session) {
             Session.REQUESTED -> {
+                Text("请求来自 $name（${Link.prefs.peerId?.takeLast(4)}）。仅共享时，家人可以看屏和标注，不能点击。", color = Ui.TextSecondary)
+                Text(Link.sharingNotice, color = Ui.TextSecondary)
                 ActionButton("同意共享屏幕", { ctx.startActivity(Intent(ctx, CaptureActivity::class.java).setAction(CaptureActivity.ACTION_ACCEPT).putExtra("sid", Link.sid)) }, Modifier.fillMaxWidth())
+                if (perms.a11y && AssistAccessibilityService.current != null) {
+                    Text("允许操作后将返回桌面，家人可跨应用点击、滑动。请勿打开支付或密码页面。", color = Ui.TextSecondary)
+                    ActionButton("共享并允许本次操作", {
+                        ctx.startActivity(Intent(ctx, CaptureActivity::class.java).setAction(CaptureActivity.ACTION_ACCEPT)
+                            .putExtra("sid", Link.sid).putExtra("control", true))
+                    }, Modifier.fillMaxWidth(), outlined = true)
+                } else ActionButton(if (perms.a11y) "服务未连接，请重新开启无障碍" else "设置无障碍，允许代操作", { openPerm(ctx, "a11y") }, Modifier.fillMaxWidth(), outlined = true)
                 ActionButton("暂不接受", { Link.decline() }, Modifier.fillMaxWidth(), outlined = true)
             }
             Session.PAUSED -> ActionButton("继续共享", { ctx.startActivity(Intent(ctx, CaptureActivity::class.java).setAction(CaptureActivity.ACTION_RESUME).putExtra("sid", Link.sid)) }, Modifier.fillMaxWidth())
@@ -717,13 +784,19 @@ private fun HelpeeHome(setup: Boolean, onSetupDone: () -> Unit) {
                 receiving && !perms.service -> ActionButton("重新启动接收", { Link.setReceiving(true) }, Modifier.fillMaxWidth())
             }
         }
+        if (session == Session.IDLE && !perms.a11y) {
+            ActionButton("开启代操作权限（可选）", { openPerm(ctx, "a11y") }, Modifier.fillMaxWidth(), outlined = true)
+            Text("在无障碍设置中开启「远程协助」。每次仍需你单独同意。", color = Ui.TextSecondary)
+        }
+        val control by Link.control.collectAsState()
+        if (control && session == Session.LIVE) ActionButton("收回操作权限，继续看屏", { Link.revokeControl() }, Modifier.fillMaxWidth(), outlined = true)
         ReceiveControl(receiving) { Link.setReceiving(it) }
         if (setup && session == Session.IDLE) {
             SetupSteps(false, true, perms.notif, perms.overlay, ready)
             if (perms.notif && perms.overlay) ActionButton("完成设置", onSetupDone, Modifier.fillMaxWidth())
         }
         if (session == Session.IDLE && reason != null) NoticeBar(reasonText(reason!!), tone = Tone.Info)
-        ContextHelp("收到家人请求后，点击同意并完成系统共享授权。手机仍由你自己操作，随时可以结束。\n\n涉及密码或支付时，请先停止共享。")
+        ContextHelp("收到家人请求后，点击同意并完成系统共享授权。默认仅看屏，也可单独允许本次代操作。\n\n涉及密码或支付时，请先停止共享。")
     }
 }
 
@@ -745,7 +818,7 @@ private fun ControllerHome(setup: Boolean, onSetupDone: () -> Unit) {
         !perms.notif -> "请先开启本机通知"
         connection != ConnectionState.CONNECTED -> "本机尚未连接服务器，请检查网络"
         !online -> "对方离线，请联系对方打开应用"
-        protocol != Proto.VERSION -> "请双方升级至 v1.4 后再协助"
+        protocol != Proto.VERSION -> "请双方更新到最新版再协助"
         p == null || !p.receive || !p.service -> "对方尚未开启接收协助"
         !p.notif || !p.overlay -> "对方尚未完成通知与悬浮窗设置"
         else -> null
@@ -772,7 +845,7 @@ private fun ControllerHome(setup: Boolean, onSetupDone: () -> Unit) {
             SetupSteps(true, true, perms.notif, ready = perms.notif && connection == ConnectionState.CONNECTED)
             if (perms.notif) ActionButton("完成设置", onSetupDone, Modifier.fillMaxWidth())
         }
-        ContextHelp("发起请求，等待家人同意并授权后就能看屏。你可以画圈和指示位置，手机由家人自己操作。\n\n切换应用后协助继续，可从通知返回。")
+        ContextHelp("发起请求，等待家人同意并授权后就能看屏。家人允许本次操作后，你可以切换到操作模式。\n\n切换应用后协助继续，可从通知返回。")
     }
     if (confirmEnd) AssistDialog(title = "结束协助？", text = "双方将停止共享并清除标记。", confirm = "结束协助", danger = true,
         onConfirm = { Link.endSession(); confirmEnd = false }, onDismiss = { confirmEnd = false })
@@ -812,7 +885,7 @@ fun reasonText(r: String): String = when (r) {
     Proto.R_OFFLINE -> "连接中断，协助已结束"
     Proto.R_TIMEOUT, Proto.R_REQUEST_TIMEOUT -> "对方 60 秒内没有响应"
     Proto.R_CONSENT_TIMEOUT -> "90 秒内未完成屏幕共享授权"
-    Proto.R_RECOVERY_TIMEOUT -> "连接未能在 30 秒内恢复，协助已结束"
+    Proto.R_RECOVERY_TIMEOUT -> "视频连接中断，请检查网络后重新发起协助"
     Proto.R_RESUME_EXPIRED -> "共享暂停超过 5 分钟，请重新请求"
     Proto.R_PERMISSION -> "悬浮窗权限已关闭，请修复后重新请求"
     Proto.R_SERVICE -> "协助服务异常停止，请重新请求"

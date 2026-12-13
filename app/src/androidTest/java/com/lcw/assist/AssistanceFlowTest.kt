@@ -74,6 +74,68 @@ class AssistanceFlowTest {
         main { transport.receive(JSONObject().put("t",t).put("sid",id).apply { if (reason != null) put("reason",reason) }) }
     }
 
+    @Test fun secondHelperCanCallAndBusySessionRejectsOthers() {
+        launchPaired("helpee")
+        compose.waitUntil(6000) { LinkService.running }
+        main {
+            val p = Link.prefs
+            p.savePairing("second", "self2", "c", "C", "helpee")
+            assertEquals(2, Prefs(context).family().size)
+            Link.reconnect()
+            val first = transport.routes.getValue("isolated-test-token")
+            first(JSONObject().put("t","presence").put("online",true).put("protocol",2))
+            assertTrue(transport.sent.any { it.optString("t") == "perms" })
+            first(JSONObject().put("t","req").put("sid",71))
+            assertEquals("peer", p.peerId)
+            assertEquals(Session.REQUESTED, Link.session.value)
+            transport.routes.getValue("second")(JSONObject().put("t","req").put("sid",72))
+            assertEquals(71L, Link.sid)
+            assertEquals("decline", transport.sent.last().getString("t"))
+            Link.endSession()
+            p.removeMember("peer")
+            assertEquals("second", Prefs(context).token)
+        }
+    }
+
+    @Test fun slowViewerBoundsInFlightFrames() {
+        launchPaired("helpee")
+        compose.waitUntil(6000) { LinkService.running }
+        receive("req", 34)
+        main {
+            Link.accept()
+            Link.openVideoSender {}
+            Link.captureStarted(Meta(100,200,100,200))
+            fun frame() = Link.sendFrame(byteArrayOf(1,2,3))
+            fun ack(n: Int) = transport.receive(JSONObject().put("t","ptr").put("sid",34).put("rev",1).put("frameAck",n))
+            assertTrue(frame())
+            ack(1)
+            repeat(3) { assertTrue(frame()) }
+            assertFalse(frame())
+            ack(4)
+            assertTrue(frame())
+        }
+    }
+
+    @Test fun controlRequiresGrantAndEndsWithSession() {
+        launchPaired(); request(); receive("accept"); receive("ready")
+        main {
+            fun meta(grant: String) = transport.receive(JSONObject().put("t","meta").put("sid",Link.sid)
+                .put("w",100).put("h",200).put("dw",100).put("dh",200).put("rev",1).put("grant",grant))
+            meta("")
+            transport.videoBytes(ByteArray(16).apply { this[3] = 1; this[12] = 0xFF.toByte(); this[13] = 0xD8.toByte() })
+            Link.gesture("home")
+            assertFalse(transport.sent.any { it.has("action") })
+            meta("test-grant")
+            Link.gesture("home")
+            assertEquals("home", transport.sent.last().getString("action"))
+            meta("")
+            assertFalse(Link.control.value)
+            meta("test-grant")
+            Link.endSession()
+            assertFalse(Link.control.value)
+        }
+    }
+
     @Test fun guideAndPairInputAreAccessible() {
         scenario = ActivityScenario.launch(MainActivity::class.java)
         compose.onNodeWithText("开始设置").performScrollTo().performClick()
@@ -264,6 +326,36 @@ class AssistanceFlowTest {
             bmp.recycle()
         }
     }
+    // 仅供隔离的 API 34 模拟器使用，桌面为 Launcher3，应用列表第一行中间为时钟。
+    @Test fun authorizedSwipeAndTapOpenClockOnApi34Emulator() {
+        org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("clockDemo") == "true")
+        launchPaired("helpee")
+        compose.waitUntil(120000) { LinkService.running && AssistAccessibilityService.current != null && scenario?.state == Lifecycle.State.RESUMED }
+        receive("req", 812)
+        compose.onNodeWithText("共享并允许本次操作").performScrollTo().performClick()
+        compose.waitUntil(120000) { Link.session.value == Session.LIVE && transport.videoFrames > 0 }
+        fun foreground(): String? {
+            var pkg: String? = null
+            main { pkg = AssistAccessibilityService.current?.rootInActiveWindow?.packageName?.toString() }
+            return pkg
+        }
+        fun touch(seq: Int, y: Double, end: Double) = main {
+            val grant = transport.sent.last { it.optString("t") == "meta" }.getString("grant")
+            assertTrue(grant.isNotEmpty())
+            transport.receive(JSONObject().put("t","ptr").put("sid",812).put("rev",Link.meta.value!!.rev)
+                .put("grant",grant).put("seq",seq).put("action","touch").put("ms",if (y == end) 60 else 350)
+                .put("x",0.5).put("endX",0.5).put("y",y).put("endY",end))
+        }
+        Thread.sleep(1600)
+        assertEquals("com.android.launcher3", foreground())
+        Thread.sleep(800)
+        touch(1,0.81,0.16)
+        Thread.sleep(1200)
+        touch(2,0.19,0.19)
+        compose.waitUntil(6000) { foreground() == "com.android.deskclock" }
+        main { Link.revokeControl(); assertFalse(Link.control.value); Link.endSession() }
+    }
+
     @Test fun projectionUsesSystemConsentAndSurvivesTenRotations() {
         org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("projection") == "true")
         launchPaired("helpee")
@@ -274,6 +366,11 @@ class AssistanceFlowTest {
         // 系统授权由系统界面完成；测试从不使用 appops 或伪造授权结果。
         compose.waitUntil(120_000) { Link.session.value == Session.LIVE }
         compose.waitUntil(10000) { transport.videoFrames > 0 }
+        for ((tier, edge) in listOf("bad" to 640, "mid" to 880, "good" to 1180)) {
+            val before = transport.videoFrames
+            main { transport.receive(JSONObject().put("t","quality").put("sid",17).put("tier",tier)) }
+            compose.waitUntil(6000) { Link.meta.value?.let { maxOf(it.w,it.h) == edge } == true && transport.videoFrames > before }
+        }
         val count = transport.videoFrames
         for (i in 0 until 10) {
             scenario!!.onActivity { it.requestedOrientation = if (i%2 == 0) android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
@@ -445,6 +542,7 @@ class AssistanceFlowTest {
         override fun claim(code: String, name: String): JSONObject { claims++; throw java.io.IOException("404") }
         override fun unpair(): JSONObject { unpairs++; if (unpairFails) throw java.io.IOException("offline"); return JSONObject().put("ok",true) }
         override fun openVideo(sid: Long,onOpen: () -> Unit,onBytes: (ByteArray) -> Unit,onClosed: (Int,String) -> Unit,onError: (String) -> Unit): WebSocket { videoBytes = onBytes; videoFail = onError; onOpen(); return Socket() }
-        override fun autoReconnectCtl(shouldReconnect: () -> Boolean,onOpen: (WebSocket) -> Unit,onText: (JSONObject) -> Unit,onClosed: (Int,String) -> Unit,onError: (String) -> Unit): () -> Unit { controlConnections++; receive = onText; fail = onError; onOpen(Socket()); return {} }
+        val routes = mutableMapOf<String?, (JSONObject) -> Unit>()
+        override fun autoReconnectCtl(token: String?, shouldReconnect: () -> Boolean,onOpen: (WebSocket) -> Unit,onText: (JSONObject) -> Unit,onClosed: (Int,String) -> Unit,onError: (String) -> Unit): () -> Unit { controlConnections++; routes[token] = onText; receive = onText; fail = onError; onOpen(Socket()); return {} }
     }
 }

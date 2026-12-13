@@ -1,10 +1,10 @@
 # App 在线更新
 
-当前候选版本：**v1.4.3 / versionCode 8**，2026-12-13。更新文件存放在既有服务器，源码继续保存在 GitHub。
+当前发布版本 **v2.0.0 / versionCode 10**，2026-12-13。更新文件存放在既有服务器，源码继续保存在 GitHub。
 
 ## 手机使用方法
 
-1. v1.4.1 及更早版本没有更新功能，先手动覆盖安装一次 `assist-v1.4.3-release.apk`，不要卸载旧 App。
+1. v1.4.1 及更早版本没有更新功能，先手动覆盖安装一次 `assist-v2.0.0-release.apk`，不要卸载旧 App。
 2. 两种身份都可打开「设置 → 应用更新」。启动 App、当前没有协助时也会自动检查版本；自动检查在同一进程内最多每 6 小时一次，重新启动进程后可再次检查。
 3. 发现新版会显示版本和更新内容。点击「下载更新」开始下载，页面显示百分比，可以取消、重试。不会自动下载 APK，使用移动网络会产生流量。
 4. 校验通过后点击「安装更新」。Android 8 及以上首次可能要求允许本应用「安装未知应用」，返回后进入系统安装确认。不同厂商系统可能还有额外确认。
@@ -34,7 +34,8 @@
 ```text
 /opt/assist/updates/
 ├── latest.json
-└── assist-v1.4.3-release.apk
+├── assist-v1.5.0-release.apk
+└── assist-v2.0.0-release.apk
 ```
 
 Nginx `location ^~ /assist/updates/` 直接读取该目录，关闭目录列表、发送 `Cache-Control: no-cache`。它优先于 `/assist` 中转反代，不需要 Python 接口、鉴权令牌或数据库迁移。目录 755、公开文件 644；禁止放置密钥、配置、数据库和测试画面。
@@ -43,13 +44,13 @@ Nginx `location ^~ /assist/updates/` 直接读取该目录，关闭目录列表�
 
 ```json
 {
-  "versionCode": 8,
-  "versionName": "1.4.3",
-  "apk": "assist-v1.4.3-release.apk",
-  "sha256": "08fec44142084422ae9493c5879e0cd3bbecdd4f2c767e2dafc30015a674017f",
-  "size": 8752081,
-  "notes": "配对时不再弹出更新提示，修复取消下载后立即重试的进度显示。",
-  "minSdk": 24
+  "versionCode": 10,
+  "versionName": "2.0.0",
+  "apk": "assist-v2.0.0-release.apk",
+  "size": 31052374,
+  "sha256": "02ee0b6c491db834df1ec4032ba7737dcbfb41ae3b54781aee1e056f4ade24e5",
+  "minSdk": 24,
+  "notes": "请两台手机都更新。共享画面改用 WebRTC 视频，优先加密直连，失败时尝试加密中继。支持查看连接方式、视频往返时间和帧率。Android 8 及以上可连续滑动。直连会向对方和地址探测服务公开网络地址，可在设置中选择仅用中继。操作仍需每次单独同意，请在支付或输入密码前结束共享。"
 }
 ```
 
@@ -57,21 +58,22 @@ Nginx `location ^~ /assist/updates/` 直接读取该目录，关闭目录列表�
 
 ## 发布下一版
 
-先完成构建、签名、测试和审批，再执行远程发布。不必运行重启中转的 `server/deploy.sh`。
+每次开发新版本后，完成构建、签名和测试，再发布到应用内更新渠道。不必运行重启中转的 `server/deploy.sh`。
 
 1. 用原正式签名构建 Release，记录 `aapt dump badging`、`apksigner verify --print-certs`、文件长度及 SHA-256；不要在仓库或服务器更新目录放签名私钥。
 2. 将 APK 和暂名为 `latest.json.pending` 的清单上传到本项目 staging。首次配置时备份现有 Nginx 站点；按仓库 `server/assist.conf` 添加更新路由，执行 `nginx -t` 成功后 reload。
 3. 把 APK 安装到公开目录，文件名带版本。再次核对服务器文件摘要。已交付版本的 APK 不覆盖，修复使用更高 versionCode。
 4. 保留上一份 `latest.json`，把新清单放到公开目录暂名 `latest.json.pending`，最后以同目录 `mv` 原子替换为 `latest.json`。先上传完整 APK，最后发布清单，避免用户下载到半文件。
 5. 用内置证书校验 HTTPS 请求，检查清单及完整 APK 摘要；用旧版 App 走完整在线安装，并检查配对数据保留、服务健康和原有协助流程。
+6. 按发布顺序保留最新和上一版两份正式 APK。公网校验和旧版更新验证成功后，确认清单、上一份回滚清单均未引用待删除文件，再按完整文件名清理更旧的 APK 和暂存副本。不清理签名、数据库和配置备份。
 
 PowerShell 生成清单的示例（先把变量改为本次构建的版本）：
 
 ```powershell
-$apk = Get-Item ./assist-v1.4.3-release.apk
+$apk = Get-Item ./assist-v2.0.0-release.apk
 $manifest = [ordered]@{
-    versionCode = 8
-    versionName = '1.4.3'
+    versionCode = 10
+    versionName = '2.0.0'
     apk = $apk.Name
     sha256 = (Get-FileHash -LiteralPath $apk.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
     size = $apk.Length
@@ -89,7 +91,7 @@ $manifest = [ordered]@{
 curl --fail --cacert /etc/nginx/ssl/assist.crt \
   https://8.130.152.212/assist/updates/latest.json
 curl --fail --cacert /etc/nginx/ssl/assist.crt \
-  https://8.130.152.212/assist/updates/assist-v1.4.3-release.apk | sha256sum
+  https://8.130.152.212/assist/updates/assist-v2.0.0-release.apk | sha256sum
 curl --fail --cacert /etc/nginx/ssl/assist.crt \
   https://8.130.152.212/assist/health
 ```
@@ -105,7 +107,11 @@ curl --fail --cacert /etc/nginx/ssl/assist.crt \
 - 无法安装：结束协助，允许该来源安装，确认系统存储空间与厂商安装提示；取消后可重新点击安装。
 - 如需撤销首次 Nginx 改动，恢复 `/opt/assist/backups/20261212-ota/assist.conf`，`nginx -t` 后 reload。无需恢复数据库、证书或重启中转。
 
-## 本轮验证
+## v2.0.0 发布验证
+
+2026-12-13 在 API 34 隔离模拟器上，v1.5.0 通过公网更新清单发现新包，完成下载、签名校验和 Android 安装确认。系统安装器报告 `com.lcw.assist` 已升级到版本号 10。覆盖升级后测试身份、配对令牌、设备标识、家人名称和引导状态保留，未自动启动投屏。公网完整包与本地构建的长度和 SHA-256 一致。更新目录保留 v2.0.0 和 v1.5.0。
+
+## 历史验证
 
 API 37 模拟器通过现有服务器从正式 v1.4.2 在线升级到 v1.4.3，系统包管理器确认版本号 8，模拟配对身份、设备名、令牌和引导状态保留。双真机、长时间后台和跨网络性能仍待确认。
 

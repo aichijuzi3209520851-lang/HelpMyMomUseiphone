@@ -1,0 +1,17 @@
+[Unit]
+Description=Assist private WebRTC relay
+After=network.target
+
+[Service]
+User=admin
+Group=admin
+PrivateNetwork=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+Environment=LD_LIBRARY_PATH=/opt/assist/turn/usr/lib/x86_64-linux-gnu
+ExecStart=/opt/assist/turn/usr/bin/turnserver -c /opt/assist/turn.conf
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

@@ -11,6 +11,6 @@ internal interface RelayTransport {
     fun unpair(): JSONObject
     fun openVideo(sid: Long, onOpen: () -> Unit, onBytes: (ByteArray) -> Unit,
         onClosed: (Int, String) -> Unit, onError: (String) -> Unit): WebSocket
-    fun autoReconnectCtl(shouldReconnect: () -> Boolean, onOpen: (WebSocket) -> Unit,
+    fun autoReconnectCtl(token: String?, shouldReconnect: () -> Boolean, onOpen: (WebSocket) -> Unit,
         onText: (JSONObject) -> Unit, onClosed: (Int, String) -> Unit, onError: (String) -> Unit): () -> Unit
 }

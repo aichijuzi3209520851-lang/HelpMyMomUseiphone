@@ -146,7 +146,7 @@ object Link {
     fun recordDecode(ms: Long) { _decodeMs.value = ms }
     private val _unpairing = MutableStateFlow(false)
     val unpairing = _unpairing.asStateFlow()
-    private var connGen = 0
+    @Volatile private var connGen = 0
     private var videoGen = 0
 
     @Volatile private var ctl: WebSocket? = null
@@ -158,6 +158,9 @@ object Link {
     private var peerLostJob: Job? = null
     private val nextStroke = AtomicLong(1)
     private val frameCounter = AtomicLong(1)
+    private var frameFeedback = false
+    @Volatile private var acknowledged = 0L
+    private var lastVideoSend = 0L
     private var lastMeta: Meta? = null
     private var lastPerms: Perms? = null
 
@@ -210,7 +213,7 @@ object Link {
     val meta get() = _meta.asStateFlow()
     private val _meta = MutableStateFlow<Meta?>(null)
     val quality get() = _quality.asStateFlow()
-    private val _quality = MutableStateFlow("good")
+    private val _quality = MutableStateFlow("mid")
     val qualityAuto get() = _qualityAuto.asStateFlow()
     private val _qualityAuto = MutableStateFlow(true)
     val rxFrames get() = _rxFrames.asStateFlow()
@@ -260,7 +263,7 @@ object Link {
         context.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) { scope.launch {
                 if (!_connected.value && holders > 0) reconnect()
-                if (_recovering.value && _session.value == Session.LIVE) {
+                if (!useRtc && _recovering.value && _session.value == Session.LIVE) {
                     videoRetry?.cancel(); videoRetry = null
                     if (isController) openVideoReceiver() else openVideoSender(senderReady ?: {})
                     retryVideo()
@@ -276,8 +279,11 @@ object Link {
                 val now = SystemClock.elapsedRealtime()
                 if (isController) {
                     if (_session.value == Session.LIVE) {
+                        rtc.value?.stats { videoStats.value = it }
                         sendEcho()
-                        if (now - maxOf(lastFrameAt, liveAt) > FRAME_WATCHDOG_MS) {
+                        val silent = now - maxOf(lastFrameAt, liveAt)
+                        if (useRtc && silent > 20000) endSession(Proto.R_RECOVERY_TIMEOUT)
+                        else if (silent > FRAME_WATCHDOG_MS && (!useRtc || lastFrameAt != 0L)) {
                             startRecovery()
                         }
                     }
@@ -329,10 +335,12 @@ object Link {
 
     @Synchronized
     private fun connect() {
-        if (!prefs.paired || stopReconnect != null) return
+        if (!prefs.paired || _unpairing.value || stopReconnect != null) return
         _connection.value = if (everConnected) ConnectionState.RECONNECTING else ConnectionState.CONNECTING
         val gen = ++connGen
+        listenForFamily(gen)
         stopReconnect = relay!!.autoReconnectCtl(
+            token = prefs.token,
             shouldReconnect = { prefs.paired && holders > 0 && gen == connGen },
             onOpen = { ws ->
                 if (gen != connGen) return@autoReconnectCtl
@@ -363,6 +371,73 @@ object Link {
         )
     }
 
+    private val standby = mutableMapOf<String, WebSocket>()
+    private val listeners = mutableListOf<() -> Unit>()
+    private val _onlineFamily = MutableStateFlow(emptySet<String>())
+    val onlineFamily = _onlineFamily.asStateFlow()
+
+    private fun listenForFamily(gen: Int) {
+        val client = relay ?: return
+        if (!isHelpee || !prefs.receiveEnabled) return
+        for (member in prefs.family().drop(1)) {
+            var socket: WebSocket? = null
+            var protocol = 1
+            fun offline() { _onlineFamily.value -= member.id; standby.remove(member.id) }
+            fun remove() {
+                offline()
+                prefs.removeMember(member.id)
+                _profileRevision.value++
+            }
+            listeners += client.autoReconnectCtl(member.token, { gen == connGen },
+                { socket = it },
+                { msg ->
+                    if (gen == connGen) when (msg.optString(Proto.T)) {
+                        Proto.WELCOME, Proto.PRESENCE -> {
+                            val peer = msg.optJSONObject("peer") ?: msg
+                            protocol = peer.optInt("protocol", 1)
+                            if (peer.optBoolean("online")) {
+                                _onlineFamily.value += member.id
+                                socket?.let { standby[member.id] = it }
+                                sendPerms()
+                            } else offline()
+                        }
+                        Proto.UNPAIRED -> remove()
+                        Proto.REQ -> {
+                            val id = msg.optLong("sid")
+                            if (_session.value != Session.IDLE || unpairing.value || !prefs.receiveEnabled) {
+                                socket?.send(Proto.obj(Proto.DECLINE).put("sid", id).put("reason", Proto.R_BUSY).toString())
+                            } else if (id > 0) {
+                                choose(member)
+                                _peerProtocol.value = protocol
+                                onRequest(id, msg)
+                            }
+                        }
+                    }
+                },
+                { code, _ -> if (gen == connGen) {
+                    offline()
+                    if (code == 4001 || code == 4003) remove()
+                } },
+                { if (gen == connGen) offline() })
+        }
+    }
+
+    fun choose(member: Prefs.Family) {
+        if (_session.value != Session.IDLE || unpairing.value || member !in prefs.family()) return
+        dropConnection()
+        prefs.savePairing(member.token, member.self, member.id, member.name, prefs.role!!)
+        refreshFamily()
+    }
+
+    private fun refreshFamily() {
+        _peerName.value = prefs.peerName.orEmpty()
+        _paired.value = prefs.paired
+        _peerProtocol.value = 1
+        _perms.value = null
+        _profileRevision.value++
+        if (prefs.paired) ensureConnected() else LinkService.stop(App.app)
+    }
+
     /** 配对完成后调用：此时如果界面已经在前台，立即建立连接。 */
     @Synchronized
     private fun ensureConnected() {
@@ -379,7 +454,7 @@ object Link {
         if (isController) {
             if (reconnect) when (_session.value) {
                 Session.REQUESTED -> sendS(Proto.obj(Proto.REQ))
-                Session.LIVE -> openVideoReceiver()
+                Session.LIVE -> if (!useRtc) openVideoReceiver()
                 else -> Unit
             }
         } else {
@@ -389,7 +464,7 @@ object Link {
                 Session.LIVE -> {
                     sendS(Proto.obj(Proto.READY))
                     sendMeta()
-                    openVideoSender {}
+                    if (!useRtc) openVideoSender {}
                 }
                 else -> Unit
             }
@@ -413,11 +488,15 @@ object Link {
     @Synchronized
     private fun dropConnection() {
         connGen++
+        listeners.forEach { it() }
+        listeners.clear()
+        standby.clear()
+        _onlineFamily.value = emptySet()
         stopReconnect?.invoke()
         stopReconnect = null
         runCatching { ctl?.close(1000, "bye") }
         ctl = null
-        closeVideo()
+        if (!useRtc || _session.value != Session.LIVE) closeVideo()
         _connected.value = false
         _connection.value = ConnectionState.DISCONNECTED
         _peerOnline.value = false
@@ -431,7 +510,70 @@ object Link {
     fun send(o: JSONObject): Boolean = ctl?.send(o.toString()) ?: false
 
     /** 发送会话内消息，自动带上当前会话号。 */
-    private fun sendS(o: JSONObject): Boolean = send(o.put("sid", currentSid).put("rev", _meta.value?.rev ?: 1))
+    private var useRtc = false
+    internal val sharingNotice: String
+        get() = when {
+            !useRtc -> "对方使用兼容模式，中转服务器可以读取共享内容。建议双方先更新。"
+            relayOnly -> "本次只用加密中继，对方看不到你的网络地址。"
+            else -> "优先加密直连，对方可见网络地址。可在设置中选择仅用中继。"
+        }
+    private var relayOnly = false
+    private var turn: JSONObject? = null
+    internal val rtc = MutableStateFlow<RtcSession?>(null)
+    val rtcSize = MutableStateFlow<Pair<Int, Int>?>(null)
+    val route = MutableStateFlow("")
+    val videoStats = MutableStateFlow("正在测量…")
+    var canDrag = false
+        private set
+    private val privateTypes = setOf(Proto.META, Proto.PTR, Proto.INK, Proto.INK_CLEAR,
+        Proto.INK_UNDO, Proto.INK_PERSIST, Proto.QUALITY)
+
+    private fun sendS(o: JSONObject): Boolean {
+        o.put("sid", currentSid).put("rev", _meta.value?.rev ?: 1)
+        val type = o.optString(Proto.T)
+        if (type == Proto.REQ && relay is RelayClient) o.put("rtc", true).put("relayOnly", prefs.relayOnly)
+        if (type == Proto.ACCEPT && useRtc) o.put("rtc", true).put("relayOnly", relayOnly)
+        if (useRtc && type in privateTypes) return rtc.value?.send(o) == true
+        return send(o)
+    }
+
+    private fun negotiate(o: JSONObject): Boolean {
+        val supported = relay is RelayClient && o.optBoolean("rtc")
+        if (!supported && (useRtc || prefs.peerKey != null || prefs.relayOnly)) return false
+        useRtc = supported
+        relayOnly = prefs.relayOnly || o.optBoolean("relayOnly")
+        turn = o.optJSONObject("turn")
+        return true
+    }
+
+    internal fun prepareRtc(): RtcSession? {
+        if (!useRtc) return null
+        route.value = "视频连接中"
+        lastFrameAt = 0
+        liveAt = SystemClock.elapsedRealtime()
+        return RtcSession(isHelpee, relay as RelayClient, requireNotNull(prefs.token), turn, relayOnly,
+            signal = { data ->
+                runCatching {
+                    sendS(RtcIdentity.sign(data, currentSid, requireNotNull(prefs.selfId), requireNotNull(prefs.peerId)))
+                }.onFailure { endSession(Proto.R_ERROR) }
+            },
+            message = { onText(it, secure = true) },
+            status = { route.value = it },
+            decoded = { w, h ->
+                lastFrameAt = SystemClock.elapsedRealtime()
+                rtcSize.value = w to h
+                if (_recovering.value) recovered()
+            },
+            channelReady = {
+                videoLive = true
+                if (isHelpee) sendMeta() else {
+                    sendPersist(prefs.inkPersist)
+                    sendS(Proto.obj(Proto.QUALITY).put("tier", _quality.value))
+                }
+            },
+            failed = { endSession(Proto.R_RECOVERY_TIMEOUT) }
+        ).also { rtc.value = it }
+    }
 
     private fun say(msg: String) {
         toast.tryEmit(msg)
@@ -450,6 +592,8 @@ object Link {
             onCode = { c, exp -> if (generation == pairGeneration) onCode(c, exp) },
             onDone = { o ->
                 if (generation != pairGeneration) return@pair
+                if (_session.value != Session.IDLE) return@pair
+                dropConnection()
                 prefs.savePairing(
                     o.getString("token"),
                     o.getJSONObject("self").getString("id"),
@@ -462,7 +606,7 @@ object Link {
                 _paired.value = true
                 Logx.i("pair", "配对完成")
                 scope.launch {
-                    ensureConnected()
+                    refreshFamily()
                     onDone()
                 }
             },
@@ -478,13 +622,15 @@ object Link {
             val result = withContext(Dispatchers.IO) { runCatching { relay!!.claim(code, Config.deviceName()) } }
             if (generation != pairGeneration) return@launch
             val o = result.getOrElse { onError(it.message ?: "网络错误"); return@launch }
+            if (_session.value != Session.IDLE) return@launch
+            dropConnection()
             prefs.savePairing(o.getString("token"), o.getJSONObject("self").getString("id"),
                 o.getJSONObject("peer").getString("id"), o.getJSONObject("peer").optString("name"),
                 o.getJSONObject("self").getString("role"))
             _receiveEnabled.value = prefs.receiveEnabled
             _peerName.value = prefs.peerName.orEmpty()
             _paired.value = true
-            ensureConnected()
+            refreshFamily()
             onDone()
         }
         return { if (generation == pairGeneration) { cancelPair(); job.cancel() } }
@@ -494,34 +640,36 @@ object Link {
         if (_unpairing.value) return
         _unpairing.value = true
         endSession()
-        scope.launch(Dispatchers.IO) {
-            val result = runCatching { relay!!.unpair() }
-            withContext(Dispatchers.Main) {
-                _unpairing.value = false
-                if (result.isFailure) { say("解除未完成，可重试：${result.exceptionOrNull()?.message}"); return@withContext }
-                endLocal(Proto.R_PEER)
-                LinkService.stop(App.app)
-                dropConnection()
-                prefs.clearPairing()
-                _paired.value = false
-                onDone()
+        dropConnection()
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { relay!!.unpair() } }
+            _unpairing.value = false
+            if (result.isFailure) {
+                ensureConnected()
+                say("解除未完成，可重试：${result.exceptionOrNull()?.message}")
+                return@launch
             }
+            prefs.removeMember(prefs.peerId.orEmpty())
+            refreshFamily()
+            onDone()
         }
     }
 
     private fun onUnpaired() {
         endLocal(Proto.R_PEER)
         dropConnection()
-        prefs.clearPairing()
-        LinkService.stop(App.app)
-        _paired.value = false
-        _unpaired.value = true
+        prefs.removeMember(prefs.peerId.orEmpty())
+        refreshFamily()
+        _unpaired.value = !prefs.paired
         say("配对已解除")
     }
 
     // ------------------------------------------------------------- 消息分发
 
-    private fun onText(o: JSONObject) {
+    private fun onText(o: JSONObject, secure: Boolean = false) {
+        val type = o.optString(Proto.T)
+        if (secure && (type !in privateTypes || !useRtc || !same(o))) return
+        if (!secure && type in privateTypes && (useRtc || _session.value !in listOf(Session.ACCEPTED, Session.LIVE))) return
         pollDeadlines()
         when (o.optString(Proto.T)) {
             Proto.WELCOME -> {
@@ -548,11 +696,12 @@ object Link {
             }
             Proto.PEER_OFFLINE -> if (isController && _session.value == Session.IDLE) say("对方不在线")
             Proto.UNPAIRED -> onUnpaired()
-            Proto.REQ -> if (isHelpee) onRequest(o.optLong("sid"))
+            Proto.REQ -> if (isHelpee) onRequest(o.optLong("sid"), o)
             Proto.REQ_CANCEL -> if (isHelpee && same(o)) {
                 endLocal(Proto.R_PEER)
             }
             Proto.ACCEPT -> if (isController && same(o) && _session.value in listOf(Session.REQUESTED, Session.PAUSED)) {
+                if (!negotiate(o)) { endSession(Proto.R_INCOMPATIBLE); return }
                 reqJob?.cancel()
                 _session.value = Session.ACCEPTED
                 startAcceptTimeout()
@@ -567,12 +716,20 @@ object Link {
                 val reason = o.optString("reason", Proto.R_PEER)
                 if (reason == Proto.R_LOCKED || reason == Proto.R_SYSTEM) pauseLocal() else endLocal(reason)
             }
+            "rtc" -> if (useRtc && same(o) && _session.value == Session.LIVE) {
+                val data = RtcIdentity.verify(o, currentSid, prefs)
+                if (data == null) endSession(Proto.R_INCOMPATIBLE) else rtc.value?.receive(data)
+            }
             Proto.STATE_SYNC -> onState(o)
             Proto.META -> if (isController && same(o)) {
                 val m = Meta(o.optInt("w"), o.optInt("h"), o.optInt("dw"), o.optInt("dh"), o.optInt("rev"), o.optInt("frameFloor"))
                 if (m.w > 0 && m.h > 0 && m.dw > 0 && m.dh > 0 && m.rev > 0 && m.rev >= (_meta.value?.rev ?: 0)) {
                     if (m.rev != _meta.value?.rev) { applyInk(InkEvent.Clear); _frames.value = null }
                     _meta.value = m
+                    stamp = o.optLong("stamp")
+                    canDrag = secure && o.optBoolean("drag")
+                    frameFeedback = o.optBoolean("frameFeedback")
+                    if (_session.value == Session.LIVE) setGrant(o.optString("grant"))
                 }
             }
             Proto.INK -> if (isHelpee && same(o) && _session.value == Session.LIVE && !_recovering.value && o.optInt("rev") == _meta.value?.rev) emitStroke(o)
@@ -583,9 +740,19 @@ object Link {
                 _remotePersist.value = on
                 applyInk(InkEvent.Persist(on))
             }
-            Proto.PTR -> if (isHelpee && same(o) && !_recovering.value && o.optInt("rev") == _meta.value?.rev) applyInk(
-                InkEvent.Ptr(o.optDouble("x").toFloat(), o.optDouble("y").toFloat(), o.optBoolean("down"))
-            )
+            Proto.PTR -> if (isHelpee && same(o) && !_recovering.value && o.optInt("rev") == _meta.value?.rev) {
+                if (o.has("frameAck")) {
+                    val n = o.optLong("frameAck")
+                    if (n > acknowledged && n < frameCounter.get()) acknowledged = n
+                } else if (!o.has("action")) {
+                    applyInk(InkEvent.Ptr(o.optDouble("x").toFloat(), o.optDouble("y").toFloat(), o.optBoolean("down")))
+                } else if (_session.value == Session.LIVE && CaptureService.active && videoLive &&
+                    (!secure || SystemClock.elapsedRealtime() - o.optLong("stamp") in 0..2500L) &&
+                    grant.isNotEmpty() && grant == o.optString("grant") && o.optLong("seq") > gestureSeq) {
+                    gestureSeq = o.optLong("seq")
+                    _meta.value?.let { AssistAccessibilityService.current?.perform(o, it) }
+                }
+            }
             Proto.QUALITY -> if (isHelpee && same(o)) _quality.value = o.optString("tier", "good")
             Proto.PERMS -> if (isController) _perms.value = readPerms(o)
             Proto.PERM_FIX -> if (isHelpee) LinkService.notifyPermFix(o.optString("item"))
@@ -617,6 +784,7 @@ object Link {
     private fun onPresence() {
         if (_peerOnline.value) {
             sendState()
+            if (isHelpee) sendPerms()
             if (isHelpee && _session.value == Session.IDLE && resumeWanted) {
                 resumeWanted = false
                 send(Proto.obj(Proto.RESUME_WANT))
@@ -648,7 +816,8 @@ object Link {
             else if (o.optString("stage") != "LIVE") endSession(Proto.R_PEER)
         }
         if (_recovering.value) {
-            if (_session.value == Session.LIVE) retryVideo()
+            if (_session.value == Session.LIVE && useRtc && isHelpee && videoLive) recovered()
+            else if (_session.value == Session.LIVE) retryVideo()
             else if (_session.value != Session.PAUSED) recovered()
         }
     }
@@ -657,6 +826,7 @@ object Link {
         if (_session.value == Session.IDLE || _session.value == Session.PAUSED) return
         deadlines.recovering()
         _timing.value = deadlines.snapshot()
+        if (isHelpee) AssistAccessibilityService.current?.finishDrag()
         _recovering.value = true
         if (_session.value == Session.LIVE) retryVideo()
     }
@@ -675,6 +845,7 @@ object Link {
     }
 
     private fun retryVideo() {
+        if (useRtc) return
         if (videoRetry?.isActive == true) return
         videoRetry = scope.launch {
             var attempt = 0
@@ -721,7 +892,7 @@ object Link {
         val ready = _perms.value
         if (!Perms.snapshot(App.app).notif) { say("请开启通知，用于后台结束和返回协助"); return }
         if (ready == null || !ready.overlay || !ready.notif || !ready.service || !ready.receive) { say("对方尚未准备好，请联系对方打开接收协助并完成权限设置"); return }
-        if (_peerProtocol.value != Proto.VERSION) { say("请双方升级至 v1.4 后再协助"); return }
+        if (_peerProtocol.value != Proto.VERSION) { say("请双方更新到最新版再协助"); return }
         LinkService.startSession(App.app) { success ->
             if (success) beginRequest() else say("持续通知服务启动失败，请检查通知和后台设置后重试")
         }
@@ -749,14 +920,16 @@ object Link {
     fun setReceiving(on: Boolean) {
         prefs.receiveEnabled = on
         _receiveEnabled.value = on
+        if (!on) endSession()
+        reconnect()
         if (on && prefs.paired && isHelpee) LinkService.start(App.app)
-        else { endSession(); LinkService.stop(App.app) }
+        else LinkService.stop(App.app)
     }
 
     fun reset(onDone: () -> Unit) {
         val clear = { endSession(); LinkService.stop(App.app); dropConnection(); cancelPair(); prefs.clearAll();
             _paired.value = false; _peerName.value = ""; _receiveEnabled.value = false; _profileRevision.value++; onDone() }
-        if (prefs.paired) unpair(clear) else clear()
+        if (prefs.paired) unpair { reset(onDone) } else clear()
     }
 
     fun sendEcho() {
@@ -808,6 +981,12 @@ object Link {
 
     /** tier: auto / good / mid / bad。 */
     fun setQuality(tier: String, auto: Boolean) {
+        if (auto && !_qualityAuto.value) {
+            govBad = 0
+            govGood = 0
+            ageEma = 0.0
+            govAt = 0
+        }
         _qualityAuto.value = auto
         if (tier == "auto" || tier == _quality.value) return
         _quality.value = tier
@@ -825,7 +1004,9 @@ object Link {
                 _timing.value = deadlines.snapshot()
                 _session.value = Session.LIVE
                 LinkService.refresh()
-                openVideoReceiver()
+                sendS(Proto.obj(Proto.QUALITY).put("tier", _quality.value))
+                if (useRtc) runCatching { prepareRtc() }.onFailure { endSession(Proto.R_ERROR) }
+                else openVideoReceiver()
             }
         } else if (sid > 0 && sid != currentSid) {
             send(Proto.obj(Proto.END).put("sid", sid).put("reason", Proto.R_PEER))
@@ -871,6 +1052,7 @@ object Link {
         lastFrameAt = SystemClock.elapsedRealtime()
         recovered()
         _frames.value = b.copyOfRange(12, b.size)
+        if (frameFeedback) sendS(Proto.obj(Proto.PTR).put("frameAck", no))
         if (ts != lastCaptureTs) { lastCaptureTs = ts; _frameAge.value = age; govern(age) }
     }
 
@@ -901,7 +1083,7 @@ object Link {
 
     // ------------------------------------------------------------- 被协助端
 
-    private fun onRequest(sid: Long) {
+    private fun onRequest(sid: Long, request: JSONObject) {
         if (sid <= 0L) return
         if (sid in endedSids) {
             send(Proto.obj(Proto.END).put("sid", sid).put("reason", Proto.R_PEER))
@@ -922,6 +1104,10 @@ object Link {
                     send(Proto.obj(Proto.DECLINE).put("sid", sid).put("reason", Proto.R_LOCKED))
                     return
                 }
+                if (!negotiate(request)) {
+                    send(Proto.obj(Proto.DECLINE).put("sid", sid).put("reason", Proto.R_INCOMPATIBLE))
+                    return
+                }
                 currentSid = sid
                 _session.value = Session.REQUESTED
                 deadlines.request(sid)
@@ -938,8 +1124,40 @@ object Link {
         }
     }
 
-    fun accept() {
+    private var grant = ""
+    private var gestureSeq = 0L
+    private var stamp = 0L
+    private val _control = MutableStateFlow(false)
+    val control = _control.asStateFlow()
+
+    private fun setGrant(value: String) {
+        if (grant != value) {
+            gestureSeq = 0
+            if (isHelpee) AssistAccessibilityService.current?.finishDrag()
+        }
+        grant = value
+        _control.value = value.isNotEmpty()
+    }
+
+    fun revokeControl() {
+        setGrant("")
+        if (isHelpee && session.value == Session.LIVE) sendMeta()
+    }
+
+    fun gesture(action: String, x: Float = 0f, y: Float = 0f, endX: Float = x, endY: Float = y, ms: Long = 50) {
+        if (!isController || lastFrameAt == 0L || grant.isEmpty() || session.value != Session.LIVE || recovering.value ||
+            SystemClock.elapsedRealtime() - lastFrameAt > 3500) return
+        sendS(Proto.obj(Proto.PTR).put("action", action).put("stamp", stamp).put("grant", grant).put("seq", ++gestureSeq)
+            .put("x", x).put("y", y).put("endX", endX).put("endY", endY).put("ms", ms))
+    }
+
+    fun accept(allowControl: Boolean = false) {
         if (_session.value != Session.REQUESTED) return
+        if (allowControl && AssistAccessibilityService.current == null) {
+            say("代操作服务未连接，请重新开启无障碍服务，或选择仅共享屏幕")
+            return
+        }
+        setGrant(if (allowControl) java.util.UUID.randomUUID().toString() else "")
         resumeWanted = false
         _session.value = Session.ACCEPTED
         sendS(Proto.obj(Proto.ACCEPT))
@@ -997,12 +1215,16 @@ object Link {
         LinkService.refresh()
         lastBeaconAt = SystemClock.elapsedRealtime()
         sendS(Proto.obj(Proto.READY))
+        rtc.value?.offer()
         sendMeta()
         sendPerms()
     }
 
     fun updateMeta(m: Meta) {
-        if (lastMeta?.rev != m.rev) applyInk(InkEvent.Clear)
+        if (lastMeta?.rev != m.rev) {
+            AssistAccessibilityService.current?.finishDrag()
+            applyInk(InkEvent.Clear)
+        }
         lastMeta = m.copy(frameFloor = frameCounter.get().toInt())
         _meta.value = lastMeta
         sendMeta()
@@ -1010,7 +1232,7 @@ object Link {
 
     fun sendMeta() {
         val m = lastMeta ?: return
-        sendS(Proto.obj(Proto.META).put("w", m.w).put("h", m.h).put("dw", m.dw).put("dh", m.dh).put("rev", m.rev).put("frameFloor", m.frameFloor))
+        sendS(Proto.obj(Proto.META).put("w", m.w).put("h", m.h).put("dw", m.dw).put("dh", m.dh).put("rev", m.rev).put("frameFloor", m.frameFloor).put("frameFeedback", true).put("stamp", SystemClock.elapsedRealtime()).put("drag", Build.VERSION.SDK_INT >= 26).put("grant", grant))
     }
 
     fun captureEnded(reason: String) {
@@ -1023,6 +1245,7 @@ object Link {
     }
 
     private fun pauseLocal() {
+        setGrant("")
         resumeSid = currentSid
         deadlines.pause()
         _timing.value = deadlines.snapshot()
@@ -1040,10 +1263,10 @@ object Link {
     fun sendPerms() {
         val p = Perms.snapshot(App.app)
         lastPerms = p
-        send(
-            Proto.obj(Proto.PERMS).put("overlay", p.overlay).put("notif", p.notif)
+        val message = Proto.obj(Proto.PERMS).put("overlay", p.overlay).put("notif", p.notif)
                 .put("receive", p.receive).put("battery", p.battery).put("service", p.service).put("sdk", p.sdk)
-        )
+        send(message)
+        standby.values.forEach { it.send(message.toString()) }
     }
 
     private fun sendPermsIfChanged() {
@@ -1063,10 +1286,18 @@ object Link {
         )
     }
 
-    /** 发送一帧；发送队列积压超过 600KB 时丢弃这一帧（弱网时宁可少发也不堆积）。 */
+    /** 发送一帧；只允许一帧排队，避免弱网累积旧画面。 */
     fun sendFrame(jpeg: ByteArray, capturedAt: Long = System.currentTimeMillis()): Boolean {
         val ws = video ?: return false
-        if (ws.queueSize() > 600_000L) { _droppedFrames.value++; return false }
+        val now = SystemClock.elapsedRealtime()
+        // 对端已支持收帧确认时，限制在途帧。确认丢失时定时探测，旧版无需确认。
+        val ack = acknowledged
+        if (!videoLive || ws.queueSize() > 0L ||
+            (ack > 0 && frameCounter.get() - ack > 3 && now - lastVideoSend < 400)) {
+            _droppedFrames.value++
+            return false
+        }
+        lastVideoSend = now
         val no = frameCounter.getAndIncrement()
         val ts = capturedAt
         val out = ByteArray(jpeg.size + 12)
@@ -1087,6 +1318,11 @@ object Link {
             endedSids.add(currentSid)
             if (endedSids.size > 100) endedSids.remove(endedSids.first())
         }
+        setGrant("")
+        frameFeedback = false
+        useRtc = false
+        relayOnly = false
+        turn = null
         currentSid = 0
         deadlines.clear()
         _timing.value = deadlines.snapshot()
@@ -1115,6 +1351,13 @@ object Link {
 
     fun closeVideo() {
         videoGen++
+        rtc.value?.close()
+        rtc.value = null
+        rtcSize.value = null
+        route.value = ""
+        videoStats.value = "正在测量…"
+        canDrag = false
+        acknowledged = 0L
         videoLive = false
         val v = video
         video = null

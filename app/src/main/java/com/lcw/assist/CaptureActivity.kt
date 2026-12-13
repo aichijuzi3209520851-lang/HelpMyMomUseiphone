@@ -38,7 +38,7 @@ class CaptureActivity : Activity() {
         if (consentSid == 0L || consentSid != Link.sid) { finish(); return }
         var ok = true
         when (intent?.action) {
-            ACTION_ACCEPT -> Link.accept()
+            ACTION_ACCEPT -> Link.accept(intent.getBooleanExtra("control", false))
             ACTION_RESUME -> ok = Link.tryResume()
         }
         // 请求已超时、被取消或对方不在线时，不再弹系统授权窗
@@ -79,6 +79,10 @@ class CaptureActivity : Activity() {
         if (!Link.canUseConsent(consentSid)) { finish(); return }
         if (resultCode == RESULT_OK && data != null) {
             runCatching { CaptureService.start(this, resultCode, data, consentSid) }
+                .onSuccess {
+                    if (Link.control.value) startActivity(Intent(Intent.ACTION_MAIN)
+                        .addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
                 .onFailure { Link.endSession(Proto.R_SERVICE) }
         } else {
             Link.captureEnded(Proto.R_DENIED)

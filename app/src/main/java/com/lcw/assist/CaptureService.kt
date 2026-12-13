@@ -10,7 +10,6 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import androidx.core.graphics.createBitmap
-import androidx.core.graphics.scale
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -65,13 +64,13 @@ class CaptureService : Service() {
     private var worker: Handler? = null
     private var projection: MediaProjection? = null
     private var callback: MediaProjection.Callback? = null
+    private var rtc: RtcSession? = null
     private var reader: ImageReader? = null
     private var display: VirtualDisplay? = null
     private var overlay: InkOverlayView? = null
     private var endBtn: View? = null
     private var scope: CoroutineScope? = null
     private var bitmap: Bitmap? = null
-    private var rowTmp: ByteArray? = null
     private var compactPixels: ByteArray? = null
     private val encodeBuffer = ByteArrayOutputStream()
     private var cachedJpeg: ByteArray? = null
@@ -80,7 +79,7 @@ class CaptureService : Service() {
 
     @Volatile private var stopping = false
     @Volatile private var videoOpen = false
-    @Volatile private var tier = "good"
+    @Volatile private var tier = Link.quality.value
     @Volatile private var sent = 0L
     @Volatile private var skipped = 0L
     private var curW = 0
@@ -88,10 +87,18 @@ class CaptureService : Service() {
     private var lastOrientation = 0
     private var lastSend = 0L
     private var lastHash = 0
-    private var lastJpegAt = 0L
+    private val retryLatest = object : Runnable {
+        override fun run() {
+            val bytes = cachedJpeg ?: return
+            if (stopping) return
+            if (videoOpen && Link.sendFrame(bytes, capturedAt)) {
+                sent++
+                lastSend = SystemClock.elapsedRealtime()
+            } else worker?.postDelayed(this, 80)
+        }
+    }
     private var encMs = 0L
     private var encN = 0
-    private var hashBuf: ByteArray? = null
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -168,7 +175,7 @@ class CaptureService : Service() {
         val n = NotificationCompat.Builder(this, App.CH_STATUS)
             .setSmallIcon(R.drawable.ic_stat_assist)
             .setContentTitle("正在被对方协助")
-            .setContentText("屏幕上彩色的标记是对方画的。点边缘的 ✕ 可以结束")
+            .setContentText("点击屏幕边缘的红色按钮，立即结束共享和操作。")
             .setOngoing(true)
             .setSilent(true)
             .setContentIntent(open)
@@ -206,6 +213,7 @@ class CaptureService : Service() {
         }
         callback = cb
         mp.registerCallback(cb, main)
+        rtc = runCatching { Link.prepareRtc() }.getOrElse { stopCapture(Proto.R_ERROR); return }
 
         thread = HandlerThread("assist-capture").also { it.start() }
         worker = Handler(thread!!.looper)
@@ -214,7 +222,11 @@ class CaptureService : Service() {
         val (initialW, initialH) = realSize()
         worker?.post {
             if (!createDisplay(initialW, initialH)) main.post { stopCapture(Proto.R_ERROR) }
-            else main.post { if (!stopping) Link.openVideoSender { onVideoOpen() } }
+            else main.post {
+                if (!stopping) {
+                    if (rtc != null) onVideoOpen() else Link.openVideoSender { onVideoOpen() }
+                }
+            }
         }
         worker?.postDelayed(heartbeat, 2000)
 
@@ -225,6 +237,9 @@ class CaptureService : Service() {
             Link.quality.collect { t ->
                 if (t != tier) {
                     tier = t
+                    worker?.post {
+                        if (!createDisplay(sourceWidth, sourceHeight)) main.post { stopCapture(Proto.R_ERROR) }
+                    }
                     Logx.i("capture", "画质档位=$t")
                 }
             }
@@ -253,26 +268,32 @@ class CaptureService : Service() {
 
     // ------------------------------------------------------------------ 抓屏
 
+    private var sourceWidth = 0
+    private var sourceHeight = 0
     private fun createDisplay(dw: Int, dh: Int): Boolean {
         if (stopping) return false
         val mp = projection ?: return false
-        val (w, h) = scaled(dw, dh, CAPTURE_LONG_EDGE)
+        sourceWidth = dw
+        sourceHeight = dh
+        val (w, h) = scaled(dw, dh, longEdgeOf(tier))
         if (curW == w && curH == h && display != null) return true
         var pendingReader: ImageReader? = null
         return try {
             val oldReader = reader
-            val r = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
+            rtc?.resize(w, h, tier)
+            val r = if (rtc != null) null else ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
             pendingReader = r
-            r.setOnImageAvailableListener({ ir -> onImage(ir) }, worker)
+            val target = rtc?.surface ?: requireNotNull(r).surface
+            r?.setOnImageAvailableListener({ ir -> onImage(ir) }, worker)
             if (display == null) {
                 display = mp.createVirtualDisplay(
                     "assist", w, h, resources.displayMetrics.densityDpi,
-                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, r.surface, null, worker,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, target, null, worker,
                 )
             } else {
                 display?.surface = null
                 display?.resize(w, h, resources.displayMetrics.densityDpi)
-                display?.surface = r.surface
+                display?.surface = target
             }
             reader = r
             pendingReader = null
@@ -303,7 +324,17 @@ class CaptureService : Service() {
         lastHash = 0
     }
 
+    private val drainLatest = Runnable { reader?.let { onImage(it) } }
+
     private fun onImage(ir: ImageReader) {
+        if (stopping || ir !== reader) return
+        val wait = lastSend + 1000L / fpsOf(tier) - SystemClock.elapsedRealtime()
+        worker?.removeCallbacks(drainLatest)
+        if (wait > 0) {
+            // 留在 ImageReader 中，到点取最新一帧，避免漏掉滑动结束时的静止画面。
+            worker?.postDelayed(drainLatest, wait)
+            return
+        }
         // 虚拟显示重建时 ImageReader 可能已经被关闭。这里必须兜住异常：
         // 工作线程里的未捕获异常会直接带倒整个进程。
         val image = try {
@@ -315,7 +346,7 @@ class CaptureService : Service() {
             if (stopping) return
             val acquiredAt = System.currentTimeMillis()
             val now = SystemClock.elapsedRealtime()
-            if (now - lastSend < 1000L / fpsOf(tier)) return
+            if (ir !== reader) return
             val w = image.width
             val h = image.height
             val plane = image.planes[0]
@@ -332,56 +363,45 @@ class CaptureService : Service() {
                 main.post { stopCapture(Proto.R_ERROR) }
                 return
             }
-            val hash = cheapHash(buf, w, h, rowStride)
-            // 画面没变就不发；超过 2 秒补发一帧，让对方知道连接还活着
+            val t0 = SystemClock.elapsedRealtime()
+            val pixels = if (rowStride == rowBytes) {
+                buf.position(0)
+                buf.limit(rowBytes * h)
+                buf
+            } else {
+                val compact = compactPixels?.takeIf { it.size == rowBytes * h }
+                    ?: ByteArray(rowBytes * h).also { compactPixels = it }
+                for (r in 0 until h) {
+                    buf.position(r * rowStride)
+                    buf.get(compact, r * rowBytes, rowBytes)
+                }
+                ByteBuffer.wrap(compact)
+            }
+            val hash = CRC32().apply { update(pixels) }.value.toInt()
             if (hash == lastHash && cachedJpeg != null) {
                 skipped++
                 return
             }
-            val t0 = SystemClock.elapsedRealtime()
+            pixels.rewind()
             var bmp = bitmap
             if (bmp == null || bmp.width != w || bmp.height != h) {
                 bmp?.recycle()
                 bmp = createBitmap(w, h)
                 bitmap = bmp
             }
-            if (rowStride == rowBytes) {
-                buf.position(0)
-                buf.limit(rowBytes * h)
-                bmp.copyPixelsFromBuffer(buf)
-            } else {
-                // 行尾有填充：先按行压紧再拷进 Bitmap
-                val compact = compactPixels?.takeIf { it.size == rowBytes * h }
-                    ?: ByteArray(rowBytes * h).also { compactPixels = it }
-                val tmp = rowTmp?.takeIf { it.size >= rowBytes } ?: ByteArray(rowBytes).also { rowTmp = it }
-                for (r in 0 until h) {
-                    buf.position(r * rowStride)
-                    buf.get(tmp, 0, rowBytes)
-                    System.arraycopy(tmp, 0, compact, r * rowBytes, rowBytes)
-                }
-                bmp.copyPixelsFromBuffer(ByteBuffer.wrap(compact))
-            }
-            val k = max(w, h).toFloat() / longEdgeOf(tier)
-            val jpeg = if (k > 1.05f) {
-                val ow = max(2, ((w / k).roundToInt() / 2) * 2)
-                val oh = max(2, ((h / k).roundToInt() / 2) * 2)
-                val small = bmp.scale(ow, oh)
-                try {
-                    compress(small)
-                } finally {
-                    small.recycle()
-                }
-            } else {
-                compress(bmp)
-            }
+            bmp.copyPixelsFromBuffer(pixels)
+            val jpeg = compress(bmp)
             encMs += SystemClock.elapsedRealtime() - t0
             encN++
             lastHash = hash
-            lastJpegAt = now
             lastSend = now
             cachedJpeg = jpeg
             capturedAt = acquiredAt
-            if (Link.sendFrame(jpeg, acquiredAt)) sent++ else skipped++
+            worker?.removeCallbacks(retryLatest)
+            if (Link.sendFrame(jpeg, acquiredAt)) sent++ else {
+                skipped++
+                worker?.postDelayed(retryLatest, 80)
+            }
         } catch (e: Exception) {
             Logx.e("capture", "出帧失败", e)
         } finally {
@@ -395,22 +415,13 @@ class CaptureService : Service() {
         return encodeBuffer.toByteArray()
     }
 
-    /**
-     * 整帧 CRC32，用来判断"画面有没有变"。覆盖每一个字节：输入一个字符、
-     * 弹出一个图标这种小范围变化也能立刻察觉。
-     * （抽样哈希会漏掉小范围变化，对方看到的画面最多滞后 2 秒。）
-     */
-    private fun cheapHash(buf: ByteBuffer, w: Int, h: Int, rowStride: Int): Int {
-        val bytes = w * 4
-        val tmp = hashBuf?.takeIf { it.size >= bytes } ?: ByteArray(bytes).also { hashBuf = it }
-        val crc = CRC32()
-        for (row in 0 until h) { buf.position(row * rowStride); buf.get(tmp, 0, bytes); crc.update(tmp, 0, bytes) }
-        return crc.value.toInt()
-    }
-
     private val heartbeat = object : Runnable {
         override fun run() {
             if (stopping) return
+            if (rtc != null) {
+                rtc?.refresh()
+                main.post { if (!stopping && Link.control.value) Link.sendMeta() }
+            }
             val bytes = cachedJpeg
             val now = SystemClock.elapsedRealtime()
             if (bytes != null && videoOpen && now - lastSend >= 2000) {
@@ -422,9 +433,9 @@ class CaptureService : Service() {
     }
 
     private fun fpsOf(t: String) = when (t) {
-        "good" -> 10
-        "mid" -> 6
-        else -> 4
+        "good" -> 15
+        "mid" -> 20
+        else -> 24
     }
 
     private fun qualityOf(t: String) = when (t) {
@@ -433,7 +444,7 @@ class CaptureService : Service() {
         else -> 35
     }
 
-    private fun longEdgeOf(t: String) = if (t == "bad") 900 else CAPTURE_LONG_EDGE
+    private fun longEdgeOf(t: String) = when (t) { "bad" -> 640; "mid" -> 880; else -> CAPTURE_LONG_EDGE }
 
     private fun realSize(): Pair<Int, Int> {
         val wm = getSystemService(WindowManager::class.java)
@@ -488,13 +499,14 @@ class CaptureService : Service() {
         // 结束按钮：贴在右边缘、略高于中线，尽量不挡内容
         val size = (48 * resources.displayMetrics.density).toInt()
         val btn = TextView(this).apply {
-            text = "✕"
-            textSize = 18f
+            text = "结束"
+            contentDescription = "结束协助"
+            textSize = 14f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(0xB0000000.toInt())
+                setColor(0xEBB42318.toInt())
             }
             setOnClickListener { stopCapture(Proto.R_USER) }
         }

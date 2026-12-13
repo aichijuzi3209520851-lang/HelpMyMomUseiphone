@@ -119,6 +119,18 @@ fun SettingsScreen(onBack: () -> Unit, onReplayGuide: () -> Unit) {
             operationError?.let { NoticeBar(it, tone = Tone.Danger) }
 
             key(serverAddress) { ServerConnectionTest(paired) }
+            var onlyRelay by remember { mutableStateOf(Link.prefs.relayOnly) }
+            AssistCard {
+                Text("视频连接方式", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Ui.TextPrimary)
+                Text(if (onlyRelay) "仅用加密中继。对方看不到你的网络地址，可能增加延迟。双方都需使用 2.0 或以上版本。"
+                    else "优先直连，失败时尝试加密中继。直连会向对方和 Cloudflare 地址探测服务暴露网络地址。",
+                    fontSize = 16.sp, color = Ui.TextSecondary)
+                Spacer(Modifier.height(12.dp))
+                ActionButton(if (onlyRelay) "下次优先直连" else "下次仅用加密中继", {
+                    onlyRelay = !onlyRelay
+                    Link.prefs.relayOnly = onlyRelay
+                })
+            }
             AppUpdateCard()
 
             SectionHeader("日常设置")
@@ -207,7 +219,7 @@ fun SettingsScreen(onBack: () -> Unit, onReplayGuide: () -> Unit) {
     if (confirmUnpair) {
         AssistDialog(
             title = "解除配对？",
-            text = "解除后对方无法再发起协助，需要重新输入 6 位数字配对。",
+            text = "仅解除与${Link.prefs.peerName}的配对。其他家人不受影响。",
             confirm = if (unpairing) "正在解除配对…" else "解除配对",
             danger = true,
             onConfirm = { operationError = null; pendingOperation = "解除配对"; Link.unpair { confirmUnpair = false } },

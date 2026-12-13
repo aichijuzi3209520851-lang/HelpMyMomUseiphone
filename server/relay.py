@@ -14,6 +14,9 @@
 环境变量：ASSIST_HOST / ASSIST_PORT / ASSIST_DB
 """
 import asyncio
+import hmac
+import base64
+from pathlib import Path
 import hashlib
 import json
 import logging
@@ -49,7 +52,7 @@ SERVER_TYPES = {
 }
 
 
-COMMON_TYPES = {"end", "ended", "state_sync"}
+COMMON_TYPES = {"rtc", "end", "ended", "state_sync"}
 ALLOWED_TYPES = {
     "controller": COMMON_TYPES | {"req", "req_cancel", "ink", "ink_clear", "ink_undo", "ink_persist", "ptr", "quality", "echo", "perm_fix"},
     "helpee": COMMON_TYPES | {"accept", "decline", "ready", "resume_want", "meta", "perms", "echo_back"},
@@ -378,7 +381,7 @@ async def pair_ws(request):
             await ws.send_json({"t": "pair_expired"})
             await ws.close(code=1000, message=b"expired")
     expiration = asyncio.create_task(expire())
-    log.info("pair code issued ip=%s name=%s", ip, name)
+    log.info("pair code issued")
     await ws.send_str(dumps({"t": "pair_code", "code": code, "expires": PAIR_TTL}))
     try:
         async for msg in ws:
@@ -440,14 +443,76 @@ async def unpair(request):
     peer = STORE.peer_of(dev)
     pair = PAIRS.pop(dev["pair_id"], None)
     STORE.drop_pair(dev["pair_id"])
+    for member in (dev, peer):
+        if member:
+            for tunnel in list(TUNNELS.get(member["id"], ())):
+                await tunnel.close(code=4003)
     if pair is not None:
         for role in Pair.ROLES:
             c = pair.ctl[role]
             if c is not None:
                 await c.send_text({"t": "unpaired", "by": dev["role"]})
         await pair.close()
-    log.info("unpaired pair=%s by=%s", dev["pair_id"], dev["role"])
+    log.info("unpaired by=%s", dev["role"])
     return web.json_response({"ok": True, "peer": public(peer) if peer else None})
+
+
+TURN_SOCKET = "/run/assist-turn.sock"
+TURN_CONFIG = Path("/opt/assist/turn.conf")
+TUNNELS = {}
+
+
+def turn_credentials(device_id):
+    if not TURN_CONFIG.exists():
+        return None
+    secret = next(line.split("=", 1)[1] for line in TURN_CONFIG.read_text().splitlines()
+                  if line.startswith("static-auth-secret="))
+    username = f"{int(time.time()) + 21600}:{device_id}"
+    key = hmac.digest(secret.encode(), username.encode(), "sha1")
+    return {"user": username, "password": base64.b64encode(key).decode()}
+
+
+async def turn_tunnel(request):
+    dev = STORE.by_token(bearer(request))
+    if not dev:
+        raise web.HTTPUnauthorized()
+    pair = PAIRS.get(dev["pair_id"])
+    if not pair or not pair.online(dev["role"]) or not pair.online(pair.other(dev["role"])):
+        raise web.HTTPForbidden()
+    active = TUNNELS.setdefault(dev["id"], set())
+    if len(active) >= 6:
+        raise web.HTTPTooManyRequests()
+    ws = web.WebSocketResponse(heartbeat=20, max_msg_size=65536, compress=False)
+    active.add(ws)
+    writer = None
+    tasks = []
+    try:
+        reader, writer = await asyncio.open_unix_connection(TURN_SOCKET)
+        await ws.prepare(request)
+
+        async def upload():
+            async for msg in ws:
+                if msg.type != WSMsgType.BINARY:
+                    break
+                writer.write(msg.data)
+                await writer.drain()
+
+        async def download():
+            while data := await reader.read(16384):
+                await ws.send_bytes(data)
+
+        tasks = [asyncio.create_task(upload()), asyncio.create_task(download())]
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        active.discard(ws)
+        if not active:
+            TUNNELS.pop(dev["id"], None)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        if writer:
+            writer.close()
+    return ws
 
 
 async def ws_handler(request):
@@ -488,7 +553,7 @@ async def ws_handler(request):
             await old.ws.close(code=4002, message=b"replaced")
         except Exception:
             pass
-    log.info("connect role=%s ch=%s id=%s", role, channel, dev["id"])
+    log.info("connect role=%s ch=%s", role, channel)
 
     if channel == "ctl":
         await conn.send_text({
@@ -529,6 +594,8 @@ async def ws_handler(request):
                     if t == "req":
                         await conn.send_text({"t": "peer_offline"})
                     continue
+                if t in {"req", "accept"} and obj.get("rtc") is True:
+                    obj["turn"] = turn_credentials(pconn.id)
                 obj["_from"] = dev["id"]
                 await pconn.send_text(obj)
             elif msg.type == WSMsgType.BINARY:
@@ -544,7 +611,7 @@ async def ws_handler(request):
                 pair.clear_frames()
             if all(c is None for slot_ in (pair.ctl, pair.video) for c in slot_.values()):
                 pair.disconnected_at = time.monotonic()
-        log.info("disconnect role=%s ch=%s id=%s", role, channel, dev["id"])
+        log.info("disconnect role=%s ch=%s", role, channel)
         # 对端断开也要通知（此时本连接的 ws 通常已经处于关闭状态）
         if channel == "ctl" and was_current:
             pconn = pair.ctl[other]
@@ -611,6 +678,7 @@ def make_app() -> web.Application:
     app.router.add_route("GET", "/assist/health", health)
     app.router.add_route("GET", "/assist/pair", pair_ws)
     app.router.add_route("GET", "/assist/ws", ws_handler)
+    app.router.add_route("GET", "/assist/turn", turn_tunnel)
     app.router.add_post("/assist/pair/claim", claim)
     app.router.add_post("/assist/unpair", unpair)
     app.on_startup.append(on_startup)

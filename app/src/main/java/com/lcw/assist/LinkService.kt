@@ -89,7 +89,7 @@ class LinkService : Service() {
             .setContentText(if (Link.recovering.value) "正在恢复连接" else when (Link.session.value) {
                 Session.REQUESTED -> "等待对方同意"
                 Session.ACCEPTED -> "等待投屏授权"
-                Session.LIVE -> "协助进行中，点此返回"
+                Session.LIVE -> if (Link.control.value) "已允许代操作，点此返回" else "协助进行中，点此返回"
                 Session.PAUSED -> "共享已暂停，等待重新授权"
                 Session.IDLE -> "对方发起协助时，这里会弹出提示"
             })
@@ -161,7 +161,7 @@ class LinkService : Service() {
         }
 
         /**
-         * 对方发起协助：点"同意"直接拉起系统投屏授权窗。
+         * 对方发起协助：打开应用选择共享方式。
          * 需要启动界面的通知按钮一律直接指向 Activity，不经过广播中转
          * （Android 12 起禁止从通知触发的广播接收器里再启动界面）。
          */
@@ -169,8 +169,8 @@ class LinkService : Service() {
             val s = instance ?: return
             val accept = PendingIntent.getActivity(
                 s, 11,
-                Intent(s, CaptureActivity::class.java)
-                    .setAction(CaptureActivity.ACTION_ACCEPT)
+                Intent(s, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
                     .setData(("assist://accept/${Link.sid}").toUri())
                     .putExtra("sid", Link.sid)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
@@ -183,16 +183,16 @@ class LinkService : Service() {
             )
             val n = NotificationCompat.Builder(s, App.CH_LINK)
                 .setSmallIcon(R.drawable.ic_stat_assist)
-                .setContentTitle("对方想帮你看屏幕")
-                .setContentText("点“同意”后会再弹出一个框，再点“开始”")
-                .setStyle(NotificationCompat.BigTextStyle().bigText("点“同意”后会再弹出一个框，再点“开始”就可以。"))
+                .setContentTitle("${Link.peerName.value} 想帮你看屏幕")
+                .setContentText("打开后选择共享方式")
+                .setStyle(NotificationCompat.BigTextStyle().bigText("打开后选择仅共享屏幕，或允许家人本次操作。"))
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                 .setDefaults(Notification.DEFAULT_ALL)
                 .setAutoCancel(true)
                 .setTimeoutAfter(Link.REQ_TIMEOUT_MS)
                 .setContentIntent(accept)
-                .addAction(0, "同意", accept)
+                .addAction(0, "查看请求", accept)
                 .addAction(0, "现在不方便", decline)
                 .build()
             s.nm().notify(NOTIF_REQ, n)

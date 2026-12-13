@@ -54,6 +54,20 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual('helpee',hw['self']['role']); self.assertEqual(2,cw['peer']['protocol'])
         self.assertEqual(2,p['protocol']); self.assertTrue(p['online'])
 
+    async def test_rtc_auth_and_signaling(self):
+        with self.assertRaises(WSServerHandshakeError) as error:
+            await self.client.ws_connect('/assist/turn')
+        self.assertEqual(401, error.exception.status)
+        h, c, *_ = await self.controls()
+        with patch.object(relay, 'turn_credentials', return_value={'user': 'temporary'}) as creds:
+            await c.send_json({'t': 'req', 'sid': 18, 'rtc': True})
+            self.assertEqual('temporary', (await h.receive_json())['turn']['user'])
+            creds.assert_called_once_with(self.h['id'])
+        await h.send_json({'t':'rtc','sid':0})
+        await self.assert_silent(c)
+        await h.send_json({'t':'rtc','sid':18,'payload':'signed'})
+        self.assertEqual('signed', (await c.receive_json())['payload'])
+
     async def test_legacy_connection_and_forwarding(self):
         h,c,*_ = await self.controls(1,1)
         await c.send_json({'t':'req','sid':17})

@@ -1,6 +1,8 @@
 package com.lcw.assist
 
 import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
 import androidx.core.content.edit
 import android.content.SharedPreferences
 
@@ -15,6 +17,14 @@ class Prefs(context: Context) {
             sp.edit { putInt("port", Config.DEFAULT_PORT) }
         }
     }
+
+    var peerKey: String?
+        get() = sp.getString("rtc_key_$peerId", null)
+        set(value) = sp.edit { putString("rtc_key_$peerId", value) }
+
+    var relayOnly: Boolean
+        get() = sp.getBoolean("relay_only", false)
+        set(value) = sp.edit { putBoolean("relay_only", value) }
 
     var host: String
         get() = sp.getString("host", Config.DEFAULT_HOST) ?: Config.DEFAULT_HOST
@@ -72,22 +82,48 @@ class Prefs(context: Context) {
 
     val paired: Boolean get() = !token.isNullOrEmpty()
 
-    fun savePairing(token: String, selfId: String, peerId: String, peerName: String, role: String) {
-        sp.edit {
-            putString("role", role)
-            putBoolean("receive_enabled", role == "helpee")
-            putString("token", token)
-            putString("self_id", selfId)
-            putString("peer_id", peerId)
-            putString("peer_name", peerName)
+    data class Family(val token: String, val self: String, val id: String, val name: String)
+
+    fun family(): List<Family> = buildList {
+        token?.takeIf { it.isNotBlank() }?.let {
+            add(Family(it, selfId.orEmpty(), peerId.orEmpty(), peerName.orEmpty()))
+        }
+        val others = JSONArray(sp.getString("family", "[]"))
+        for (i in 0 until others.length()) {
+            val o = others.getJSONObject(i)
+            add(Family(o.getString("token"), o.getString("self"), o.getString("id"), o.getString("name")))
         }
     }
 
-    fun clearPairing() {
+    private fun storeFamily(list: List<Family>, role: String?) {
+        val first = list.firstOrNull()
+        val others = JSONArray()
+        list.drop(1).forEach {
+            others.put(JSONObject().put("token", it.token).put("self", it.self).put("id", it.id).put("name", it.name))
+        }
+        val receive = if (paired) receiveEnabled else role == "helpee"
         sp.edit {
-            remove("token"); remove("self_id"); remove("peer_id"); remove("peer_name")
+            putString("role", role)
+            putBoolean("receive_enabled", receive)
+            putString("token", first?.token)
+            putString("self_id", first?.self)
+            putString("peer_id", first?.id)
+            putString("peer_name", first?.name)
+            putString("family", others.toString())
         }
     }
+
+    fun savePairing(token: String, selfId: String, peerId: String, peerName: String, role: String) {
+        val rest = family().filter { it.id != peerId && this.role == role }
+        storeFamily(listOf(Family(token, selfId, peerId, peerName)) + rest, role)
+    }
+
+    fun removeMember(id: String) {
+        sp.edit { remove("rtc_key_$id") }
+        storeFamily(family().filterNot { it.id == id }, role)
+    }
+
+    fun clearPairing() = storeFamily(emptyList(), role)
 
     fun clearAll() {
         sp.edit { clear() }

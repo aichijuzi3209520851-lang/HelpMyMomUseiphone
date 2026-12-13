@@ -154,7 +154,7 @@ fun ToolOptions(
         ReceiveOption(persist, canDraw, onPersist)
         Text("画质", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Ui.TextPrimary)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(Triple("自动", "good", true), Triple("高清", "good", false), Triple("均衡", "mid", false), Triple("流畅", "bad", false)).forEach { (label, value, automatic) ->
+            listOf(Triple("自动", "mid", true), Triple("高清", "good", false), Triple("均衡", "mid", false), Triple("流畅", "bad", false)).forEach { (label, value, automatic) ->
                 val chosen = if (automatic) auto else !auto && quality == value
                 Row(Modifier.heightIn(min = 48.dp).clip(Ui.ChipShape).background(if (chosen) Ui.PrimaryBg else Ui.Card)
                     .selectable(chosen, role = Role.RadioButton, onClick = { onQuality(value, automatic) }).padding(horizontal = 12.dp),

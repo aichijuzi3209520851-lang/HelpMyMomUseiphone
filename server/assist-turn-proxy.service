@@ -1,0 +1,10 @@
+[Unit]
+Description=Assist TURN socket bridge
+Requires=assist-turn.service
+After=assist-turn.service
+JoinsNamespaceOf=assist-turn.service
+[Service]
+User=admin
+PrivateNetwork=yes
+NoNewPrivileges=yes
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd 127.0.0.1:3478
