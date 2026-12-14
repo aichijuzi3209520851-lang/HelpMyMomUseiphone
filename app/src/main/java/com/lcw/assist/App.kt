@@ -4,12 +4,19 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.os.Build
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
         app = this
         Link.setup(this)
+        // 更新检查第一次触碰 AppUpdates.manager 时会同步做证书解析、KeyStore 和 SSLContext 初始化。
+        // 放到后台线程先跑一遍，MainActivity.onStart 就只会读到一个已经建好的实例。
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch { runCatching { AppUpdates.manager } }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(NotificationManager::class.java)
             nm.createNotificationChannel(

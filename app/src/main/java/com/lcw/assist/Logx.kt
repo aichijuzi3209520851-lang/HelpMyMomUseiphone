@@ -20,6 +20,7 @@ object Logx {
         java.util.concurrent.ArrayBlockingQueue(256), { task -> Thread(task, "assist-log").apply { isDaemon = true } },
         java.util.concurrent.ThreadPoolExecutor.DiscardOldestPolicy())
     private var cachedLines: java.util.ArrayDeque<String>? = null
+    private var pendingTrim = 0
 
     fun i(tag: String, msg: String) {
         Log.i("Assist", "[$tag] $msg")
@@ -36,9 +37,14 @@ object Logx {
             try {
                 val f = File(App.app.filesDir, FILE)
                 val lines = cachedLines ?: java.util.ArrayDeque(if (f.exists()) f.readLines().takeLast(MAX) else emptyList()).also { cachedLines = it }
-                lines.addLast("${fmt.format(Date())} $level $tag $msg".take(2048))
-                while (lines.size > MAX) lines.removeFirst()
-                f.writeText(lines.joinToString("\n"))
+                val line = "${fmt.format(Date())} $level $tag $msg".take(2048)
+                lines.addLast(line)
+                var trimmed = 0
+                while (lines.size > MAX) { lines.removeFirst(); trimmed++ }
+                // 平时只追加一行；只有被挤掉的行攒够一定数量才整体重写一次，避免每条日志都重写整个文件。
+                if (trimmed == 0) f.appendText(line + "\n")
+                else if (pendingTrim >= 40) { f.writeText(lines.joinToString("\n")); pendingTrim = 0 }
+                else pendingTrim += trimmed
             } catch (e: Exception) {
                 // 日志失败不影响主流程
             }

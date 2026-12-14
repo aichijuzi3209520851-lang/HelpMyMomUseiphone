@@ -51,6 +51,8 @@ class InkOverlayView(context: Context) : View(context) {
     }
     private val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val box = RectF()
+    private var builtW = 0
+    private var builtH = 0
 
     var persist = false
         private set
@@ -60,12 +62,23 @@ class InkOverlayView(context: Context) : View(context) {
     private var ptrDown = false
     private var ptrAt = 0L
 
+    /**
+     * 只重建真正变化的那条笔迹。画线时每条消息只影响当前这一条，
+     * 全量重建会让开销随屏幕上已有的笔迹总数线性增长。
+     * 视图尺寸变化时缓存的像素坐标失效，才整体重建。
+     */
     fun show(snapshot: AnnotationSnapshot) {
-        strokes.clear()
         persist = snapshot.persist
+        if (width != builtW || height != builtH) { strokes.clear(); builtW = width; builtH = height }
+        val seen = HashSet<Long>(snapshot.strokes.size * 2 + 1)
         for (item in snapshot.strokes) {
             if (item.points.isEmpty()) continue
-            val s = Stroke(item.id, item.tool, colorOf(item.color))
+            seen += item.id
+            val color = colorOf(item.color)
+            val old = strokes[item.id]
+            if (old != null && old.tool == item.tool && old.color == color &&
+                old.count == item.points.size && old.done == item.done && old.doneAt == item.expiresAt) continue
+            val s = Stroke(item.id, item.tool, color)
             item.points.forEachIndexed { i, p ->
                 val x = p.x * width; val y = p.y * height
                 if (i == 0) { s.x0 = x; s.y0 = y; s.path.moveTo(x, y) }
@@ -74,15 +87,31 @@ class InkOverlayView(context: Context) : View(context) {
             }
             s.started = true; s.count = item.points.size; s.single = item.points.size == 1
             s.done = item.done; s.doneAt = item.expiresAt
-            strokes[s.id] = s
+            strokes[item.id] = s
         }
+        val stale = strokes.entries.iterator()
+        while (stale.hasNext()) if (stale.next().key !in seen) stale.remove()
         val p = snapshot.pointer
         ptrOn = p != null
         if (p != null) { ptrX = p.x * width; ptrY = p.y * height; ptrDown = p.down }
         invalidate()
     }
 
-    fun tick() { Link.tickAnnotations(); invalidate() }
+    /**
+     * 标注状态变化时 Link 的订阅会回调 [show] 并重绘，这里不必重复 invalidate。
+     * 只有淡出动画期间才需要主动重绘；空闲时完全不碰这一层。
+     */
+    fun tick() {
+        if (Link.tickAnnotations()) return
+        if (hasFading()) invalidate()
+    }
+
+    private fun hasFading(): Boolean {
+        if (persist) return false
+        val now = android.os.SystemClock.elapsedRealtime()
+        for (s in strokes.values) if (s.done && s.doneAt != 0L && s.doneAt > now) return true
+        return false
+    }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)

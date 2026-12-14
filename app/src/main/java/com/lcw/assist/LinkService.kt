@@ -25,6 +25,7 @@ class LinkService : Service() {
         super.onCreate()
         Link.setup(this)
         instance = this
+        lastKey = ""
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -62,6 +63,7 @@ class LinkService : Service() {
         finishStart(false)
         cancelRequest()
         instance = null
+        lastKey = ""
         if (Link.isController && Link.session.value != Session.IDLE) Link.endSession(Proto.R_SERVICE)
         if (held) {
             held = false
@@ -73,6 +75,16 @@ class LinkService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     private fun nm(): NotificationManager = getSystemService(NotificationManager::class.java)
+
+    /** 通知里所有会变的部分。内容没变就不必重发，避免每 2 秒一次 Binder 调用和通知栏重绘。 */
+    internal fun notificationKey(): String = buildString {
+        append(if (Link.isController) "c" else "h")
+        append('|').append(Link.peerName.value)
+        append('|').append(Link.recovering.value)
+        append('|').append(Link.session.value)
+        append('|').append(Link.control.value)
+        append('|').append(Link.sid)
+    }
 
     private fun statusNotification(): Notification {
         val open = PendingIntent.getActivity(
@@ -115,6 +127,9 @@ class LinkService : Service() {
         private val PI = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
 
         @Volatile
+        private var lastKey = ""
+
+        @Volatile
         var running = false
             private set
 
@@ -142,7 +157,12 @@ class LinkService : Service() {
         }
 
         fun refresh() {
-            instance?.let { if (running) it.nm().notify(NOTIF_WAIT, it.statusNotification()) }
+            val s = instance ?: return
+            if (!running) return
+            val key = s.notificationKey()
+            if (key == lastKey) return
+            lastKey = key
+            s.nm().notify(NOTIF_WAIT, s.statusNotification())
         }
 
         fun start(ctx: Context): Boolean {

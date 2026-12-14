@@ -107,9 +107,23 @@ class AssistActivity : ComponentActivity() {
 }
 
 private class LocalStroke(val id: Long, val tool: String, val color: Color) {
-    val pts = mutableStateListOf<Offset>()
+    // 笔画数据不是 UI 状态：用普通列表，避免每加一个点都写一次快照。
+    val pts = ArrayList<Offset>()
+    private var path = Path()
+    private var pathW = 0f
+    private var pathH = 0f
     var done = false
     var doneAt = 0L
+
+    /** 按当前画布尺寸缓存路径，只有尺寸变化或点集变化时才重建。 */
+    fun pathFor(w: Float, h: Float): Path {
+        if (pathW != w || pathH != h) {
+            val built = Path()
+            pts.forEachIndexed { i, p -> if (i == 0) built.moveTo(p.x * w, p.y * h) else built.lineTo(p.x * w, p.y * h) }
+            path = built; pathW = w; pathH = h
+        }
+        return path
+    }
 }
 
 private const val FADE_MS = 3000L
@@ -153,18 +167,41 @@ fun LiveScreen(onEnd: () -> Unit) {
         Link.frames.collect { bytes ->
             bitmap = if (bytes == null) null else withContext(Dispatchers.Default) {
                 val start = SystemClock.elapsedRealtime()
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size).also { Link.recordDecode(SystemClock.elapsedRealtime() - start) }
+                // 帧里带 12 字节头，直接按偏移解码，省掉主线程上的一次整帧拷贝。
+                BitmapFactory.decodeByteArray(bytes, Link.FRAME_HEADER, bytes.size - Link.FRAME_HEADER)
+                    .also { Link.recordDecode(SystemClock.elapsedRealtime() - start) }
             }
         }
     }
     LaunchedEffect(visible) {
-        while (visible) { delay(100); Link.tickAnnotations(); now = SystemClock.elapsedRealtime() }
-    }
-    val strokes = remember(snapshot) { snapshot.strokes.map { item ->
-        LocalStroke(item.id, item.tool, inkColor(item.color)).also { s ->
-            s.pts.addAll(item.points.map { Offset(it.x, it.y) }); s.done = item.done; s.doneAt = item.expiresAt
+        while (visible) {
+            delay(100)
+            Link.tickAnnotations()
+            // 只有正在淡出的笔迹才需要按时间重绘；否则不必每 100ms 触发一次绘制。
+            val live = Link.annotations.value
+            if (live.strokes.any { it.expiresAt != 0L && it.expiresAt > SystemClock.elapsedRealtime() }) {
+                now = SystemClock.elapsedRealtime()
+            }
         }
-    } }
+    }
+    // 按 id 增量维护笔画：画线时每条消息只改动当前这一条，不必重建全部。
+    val strokeCache = remember { LinkedHashMap<Long, LocalStroke>() }
+    remember(snapshot) {
+        val seen = HashSet<Long>(snapshot.strokes.size * 2 + 1)
+        for (item in snapshot.strokes) {
+            seen += item.id
+            val color = inkColor(item.color)
+            val old = strokeCache[item.id]
+            if (old != null && old.tool == item.tool && old.color == color &&
+                old.pts.size == item.points.size && old.done == item.done && old.doneAt == item.expiresAt) continue
+            val s = LocalStroke(item.id, item.tool, color)
+            s.done = item.done; s.doneAt = item.expiresAt
+            for (p in item.points) s.pts.add(Offset(p.x, p.y))
+            strokeCache[item.id] = s
+        }
+        val stale = strokeCache.entries.iterator()
+        while (stale.hasNext()) if (stale.next().key !in seen) stale.remove()
+    }
     BackHandler(full && !showTools && !showEnd) { full = false }
     val imageSize = videoSize ?: bitmap?.let { it.width to it.height }
     val readyToDraw = visible && !recovering && session == Session.LIVE && imageSize != null && meta != null && meta!!.h > 0 &&
@@ -271,9 +308,11 @@ fun LiveScreen(onEnd: () -> Unit) {
                             }
                         )
                     } else if (bmp != null) Image(bmp.asImageBitmap(), "对方屏幕", Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
-                    Canvas(Modifier.fillMaxSize()) {
-                        for (stroke in strokes) drawStroke(stroke, now, snapshot.persist)
-                        snapshot.pointer?.let { p -> drawCircle(Color.White.copy(alpha = 0.5f), 14.dp.toPx(), Offset(p.x * size.width, p.y * size.height)) }
+                    if (strokeCache.isNotEmpty() || snapshot.pointer != null) {
+                        Canvas(Modifier.fillMaxSize()) {
+                            for (stroke in strokeCache.values) drawStroke(stroke, now, snapshot.persist)
+                            snapshot.pointer?.let { p -> drawCircle(Color.White.copy(alpha = 0.5f), 14.dp.toPx(), Offset(p.x * size.width, p.y * size.height)) }
+                        }
                     }
                     if (!readyToDraw) Box(Modifier.fillMaxSize().background(Color(0x55000000)), contentAlignment = Alignment.Center) {
                         Text(if (recovering) "画面已暂停，正在重连" else "等待共享画面就绪", color = Color.White, fontSize = 18.sp)
@@ -339,13 +378,7 @@ private fun DrawScope.drawStroke(s: LocalStroke, now: Long, persist: Boolean) {
                 drawCircle(c, sw / 2, Offset(p.x * w, p.y * h))
                 return
             }
-            val path = Path()
-            s.pts.forEachIndexed { i, p ->
-                val x = p.x * w
-                val y = p.y * h
-                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
-            }
-            drawPath(path, c, style = Stroke(sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            drawPath(s.pathFor(w, h), c, style = Stroke(sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
         }
         Link.TOOL_CIRCLE -> {
             if (s.pts.size < 2) return

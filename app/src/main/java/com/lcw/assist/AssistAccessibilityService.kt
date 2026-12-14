@@ -24,7 +24,10 @@ class AssistAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        // 界面换了就立刻重新校验，别让缓存跨过窗口变化
+        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) windowAt = 0L
+    }
     override fun onInterrupt() = finishDrag()
 
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -35,6 +38,10 @@ class AssistAccessibilityService : AccessibilityService() {
     private var target: Pair<Float, Float>? = null
     private var ending = false
     private val release = Runnable { finishDrag() }
+    private var screenAt = 0L
+    private var screenOk = false
+    private var windowAt = 0L
+    private var windowOk = false
 
     internal fun finishDrag() {
         handler.removeCallbacks(release)
@@ -77,17 +84,39 @@ class AssistAccessibilityService : AccessibilityService() {
         }
     }
 
+    /**
+     * 每次手势都取 rootInActiveWindow 再 findFocus，等于把整棵无障碍树走一遍；
+     * 拖动时手势间隔 35ms，主线程根本扛不住。两项校验各自缓存 200ms，
+     * 窗口切换时立即失效。200ms 覆盖约 6 次连续手势，密码框判断的滞后窗口也限制在这个量级。
+     */
+    private fun screenReady(): Boolean {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - screenAt < 200L) return screenOk
+        screenAt = now
+        screenOk = !getSystemService(KeyguardManager::class.java).isKeyguardLocked &&
+            getSystemService(PowerManager::class.java).isInteractive
+        return screenOk
+    }
+
+    private fun windowAllowed(): Boolean {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - windowAt < 200L) return windowOk
+        windowAt = now
+        val root = rootInActiveWindow
+        val pkg = root?.packageName?.toString()
+        windowOk = root != null && pkg != null && pkg != "android" && pkg != packageName &&
+            !blocked.containsMatchIn(pkg) &&
+            root.findFocus(android.view.accessibility.AccessibilityNodeInfo.FOCUS_INPUT)?.isPassword != true
+        return windowOk
+    }
+
     internal fun perform(o: JSONObject, m: Meta) {
-        if (getSystemService(KeyguardManager::class.java).isKeyguardLocked ||
-            !getSystemService(PowerManager::class.java).isInteractive) return
+        if (!screenReady()) return
         if (o.optString("action") == "home") {
             performGlobalAction(GLOBAL_ACTION_HOME)
             return
         }
-        val root = rootInActiveWindow ?: return
-        val pkg = root.packageName?.toString() ?: return
-        if (pkg == "android" || pkg == packageName || blocked.containsMatchIn(pkg) ||
-            root.findFocus(android.view.accessibility.AccessibilityNodeInfo.FOCUS_INPUT)?.isPassword == true) return
+        if (!windowAllowed()) return
         when (o.optString("action")) {
             "back" -> performGlobalAction(GLOBAL_ACTION_BACK)
             "dragStart", "dragMove", "dragEnd" -> {

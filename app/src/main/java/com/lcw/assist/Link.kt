@@ -130,6 +130,9 @@ object Link {
     lateinit var prefs: Prefs
         private set
     private var relay: RelayTransport? = null
+
+    /** 更新下载复用同一份证书固定客户端，避免重复构建 TLS 上下文。 */
+    internal val httpClient: okhttp3.OkHttpClient get() = requireNotNull(relay as? RelayClient).http
     private var stopReconnect: (() -> Unit)? = null
     private var holders = 0
     private var everConnected = false
@@ -153,6 +156,7 @@ object Link {
     @Volatile private var video: WebSocket? = null
     @Volatile private var videoLive = false
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var reqJob: Job? = null
     private var acceptJob: Job? = null
     private var peerLostJob: Job? = null
@@ -237,7 +241,12 @@ object Link {
     private val annotationState = AnnotationState { SystemClock.elapsedRealtime() }
     private val _annotations = MutableStateFlow(AnnotationSnapshot())
     val annotations = _annotations.asStateFlow()
-    fun tickAnnotations() { if (annotationState.tick()) _annotations.value = annotationState.snapshot() }
+    /** 返回本次是否真的改变了标注状态，调用方据此决定要不要重绘。 */
+    fun tickAnnotations(): Boolean {
+        if (!annotationState.tick()) return false
+        _annotations.value = annotationState.snapshot()
+        return true
+    }
     private fun applyInk(e: InkEvent) {
         when (e) {
             is InkEvent.Stroke -> annotationState.stroke(e.id, e.seq, e.tool, e.color, e.pts, e.final)
@@ -271,15 +280,20 @@ object Link {
             } }
         })
         scope.launch {
+            var tick = 0
             while (isActive) {
                 delay(2000)
+                tick++
                 pollDeadlines()
+                // 通知文案没变时 LinkService 内部会直接跳过 notify
                 LinkService.refresh()
                 if (!_connected.value) continue
                 val now = SystemClock.elapsedRealtime()
+                // 权限快照与 WebRTC 统计都要多次 IPC / native 遍历，降到每 6 秒一次
+                val slow = tick % 3 == 0
                 if (isController) {
                     if (_session.value == Session.LIVE) {
-                        rtc.value?.stats { videoStats.value = it }
+                        if (slow) rtc.value?.stats { videoStats.value = it }
                         sendEcho()
                         val silent = now - maxOf(lastFrameAt, liveAt)
                         if (useRtc && silent > 20000) endSession(Proto.R_RECOVERY_TIMEOUT)
@@ -288,7 +302,7 @@ object Link {
                         }
                     }
                 } else {
-                    sendPermsIfChanged()
+                    if (slow) sendPermsIfChanged()
                     // 存活信标：协助端若发现这是一次已经结束的会话，会回 END 让本端收尾
                     if (_session.value == Session.LIVE && now - lastBeaconAt >= BEACON_MS) {
                         lastBeaconAt = now
@@ -510,15 +524,15 @@ object Link {
     fun send(o: JSONObject): Boolean = ctl?.send(o.toString()) ?: false
 
     /** 发送会话内消息，自动带上当前会话号。 */
-    private var useRtc = false
+    @Volatile private var useRtc = false
     internal val sharingNotice: String
         get() = when {
             !useRtc -> "对方使用兼容模式，中转服务器可以读取共享内容。建议双方先更新。"
             relayOnly -> "本次只用加密中继，对方看不到你的网络地址。"
             else -> "优先加密直连，对方可见网络地址。可在设置中选择仅用中继。"
         }
-    private var relayOnly = false
-    private var turn: JSONObject? = null
+    @Volatile private var relayOnly = false
+    @Volatile private var turn: JSONObject? = null
     internal val rtc = MutableStateFlow<RtcSession?>(null)
     val rtcSize = MutableStateFlow<Pair<Int, Int>?>(null)
     val route = MutableStateFlow("")
@@ -545,6 +559,12 @@ object Link {
         turn = o.optJSONObject("turn")
         return true
     }
+
+    /**
+     * 提前把 WebRTC 引擎准备好。到这里时对端协议版本已经核对过（双方都是 2.0），
+     * 所以不会白加载；预热把 dlopen、EGL 和编解码器枚举挪出主线程。
+     */
+    private fun warmRtc() { ioScope.launch { RtcEngine.warmUp() } }
 
     internal fun prepareRtc(): RtcSession? {
         if (!useRtc) return null
@@ -905,6 +925,7 @@ object Link {
         resumeSid = 0
         currentSid = Random.nextLong(1L, Long.MAX_VALUE)
         _session.value = Session.REQUESTED
+        warmRtc()
         sendS(Proto.obj(Proto.REQ))
         deadlines.request(currentSid)
         _timing.value = deadlines.snapshot()
@@ -1005,8 +1026,10 @@ object Link {
                 _session.value = Session.LIVE
                 LinkService.refresh()
                 sendS(Proto.obj(Proto.QUALITY).put("tier", _quality.value))
-                if (useRtc) runCatching { prepareRtc() }.onFailure { endSession(Proto.R_ERROR) }
-                else openVideoReceiver()
+                // 引擎初始化放在后台线程；失败回调要回到主线程再收尾（会动标注状态和窗口）。
+                if (useRtc) ioScope.launch {
+                    runCatching { prepareRtc() }.onFailure { scope.launch { endSession(Proto.R_ERROR) } }
+                } else openVideoReceiver()
             }
         } else if (sid > 0 && sid != currentSid) {
             send(Proto.obj(Proto.END).put("sid", sid).put("reason", Proto.R_PEER))
@@ -1051,10 +1074,14 @@ object Link {
         _rxFrames.value = _rxFrames.value + 1
         lastFrameAt = SystemClock.elapsedRealtime()
         recovered()
-        _frames.value = b.copyOfRange(12, b.size)
+        // 整帧直接交给解码方（它用 FRAME_HEADER 偏移取 JPEG），主线程不再多拷一份。
+        _frames.value = b
         if (frameFeedback) sendS(Proto.obj(Proto.PTR).put("frameAck", no))
         if (ts != lastCaptureTs) { lastCaptureTs = ts; _frameAge.value = age; govern(age) }
     }
+
+    /** 帧头长度。收帧方按这个偏移取 JPEG。 */
+    const val FRAME_HEADER = 12
 
     /** 按画面延迟自动升降档：连续 4 秒超过 450ms 降一档，连续 10 秒低于 160ms 升一档。 */
     private var lastCaptureTs = 0L
@@ -1110,6 +1137,7 @@ object Link {
                 }
                 currentSid = sid
                 _session.value = Session.REQUESTED
+                warmRtc()
                 deadlines.request(sid)
                 _timing.value = deadlines.snapshot()
                 if (!requestUiVisible) LinkService.notifyRequest()

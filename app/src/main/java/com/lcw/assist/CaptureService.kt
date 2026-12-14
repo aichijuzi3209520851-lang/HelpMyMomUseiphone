@@ -64,7 +64,7 @@ class CaptureService : Service() {
     private var worker: Handler? = null
     private var projection: MediaProjection? = null
     private var callback: MediaProjection.Callback? = null
-    private var rtc: RtcSession? = null
+    @Volatile private var rtc: RtcSession? = null
     private var reader: ImageReader? = null
     private var display: VirtualDisplay? = null
     private var overlay: InkOverlayView? = null
@@ -99,16 +99,23 @@ class CaptureService : Service() {
     }
     private var encMs = 0L
     private var encN = 0
+    private var guardAt = 0L
 
     private val ticker = object : Runnable {
         override fun run() {
             overlay?.tick()
-            if (!Settings.canDrawOverlays(this@CaptureService)) { stopCapture(Proto.R_PERMISSION); return }
-            // 系统在锁屏时会自动停止投屏并回调 onStop；这里再加一道保险，
-            // 个别 ROM 不回调时也能及时收尾并给出"继续"入口
-            if (!stopping && screenGone()) {
-                stopCapture(Proto.R_LOCKED)
-                return
+            // 权限与锁屏检查各要一次 Binder 调用，50ms 一次太密。降到每秒一次：
+            // 系统主动停止投屏仍由 MediaProjection.Callback.onStop 立即覆盖。
+            val now = SystemClock.elapsedRealtime()
+            if (now - guardAt >= 1000L) {
+                guardAt = now
+                if (!Settings.canDrawOverlays(this@CaptureService)) { stopCapture(Proto.R_PERMISSION); return }
+                // 系统在锁屏时会自动停止投屏并回调 onStop；这里再加一道保险，
+                // 个别 ROM 不回调时也能及时收尾并给出"继续"入口
+                if (!stopping && screenGone()) {
+                    stopCapture(Proto.R_LOCKED)
+                    return
+                }
             }
             main.postDelayed(this, 50)
         }
@@ -213,7 +220,6 @@ class CaptureService : Service() {
         }
         callback = cb
         mp.registerCallback(cb, main)
-        rtc = runCatching { Link.prepareRtc() }.getOrElse { stopCapture(Proto.R_ERROR); return }
 
         thread = HandlerThread("assist-capture").also { it.start() }
         worker = Handler(thread!!.looper)
@@ -221,6 +227,12 @@ class CaptureService : Service() {
         lastOrientation = resources.configuration.orientation
         val (initialW, initialH) = realSize()
         worker?.post {
+            // 首次创建 RtcSession 会串行做 dlopen、EGL 和编解码器枚举，放在主线程就是点下"开始"后的一次长冻结。
+            // 与 createDisplay 排在同一个工作线程上，顺序有保证。
+            if (!stopping) {
+                rtc = runCatching { Link.prepareRtc() }
+                    .getOrElse { Logx.e("capture", "视频引擎初始化失败", it); main.post { stopCapture(Proto.R_ERROR) }; null }
+            }
             if (!createDisplay(initialW, initialH)) main.post { stopCapture(Proto.R_ERROR) }
             else main.post {
                 if (!stopping) {

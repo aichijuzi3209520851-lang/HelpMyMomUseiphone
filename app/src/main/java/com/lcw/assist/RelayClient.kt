@@ -232,8 +232,9 @@ internal class RelayClient(private val prefs: Prefs) : RelayTransport {
                         if (alive.get() && generation.get() == attempt) onError(m)
                     },
                 )
-                // WebSocket 接口没有 isClosed，靠 onClosed/onFailure 置位的 closed 标志判断
-                while (alive.get() && !closed.get()) delay(300)
+                // WebSocket 接口没有 isClosed，靠 onClosed/onFailure 置位的 closed 标志判断。
+                // 回调本来就会置位，这里只是兜底，间隔拉长到 1 秒省掉绝大部分空转唤醒。
+                while (alive.get() && !closed.get()) delay(1000)
                 runCatching { ws.cancel() }
                 if (!alive.get() || !shouldReconnect()) break
                 retry = (retry + 1).coerceAtMost(4)

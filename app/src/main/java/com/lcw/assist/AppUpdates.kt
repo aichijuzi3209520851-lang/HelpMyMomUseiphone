@@ -53,9 +53,13 @@ internal interface UpdateSource {
     fun cancel()
 }
 
-internal class ServerUpdateSource(context: Context) : UpdateSource {
+/**
+ * 复用 Link 已经建好的证书固定客户端。单独再 new 一个 RelayClient + Prefs + OkHttpClient
+ * 会把 TLS 上下文、连接池和线程池都翻倍，而且那份构造是同步的。
+ */
+internal class ServerUpdateSource(client: OkHttpClient) : UpdateSource {
     private val base = "https://${Config.DEFAULT_HOST}:${Config.DEFAULT_PORT}/assist/updates/"
-    private val http: OkHttpClient = RelayClient(Prefs(context)).http.newBuilder()
+    private val http: OkHttpClient = client.newBuilder()
         .connectTimeout(10, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS)
         .followRedirects(false).followSslRedirects(false).build()
     private val active = AtomicReference<Call?>()
@@ -233,7 +237,7 @@ internal fun installIntent(context: Context, file: File): Intent = Intent(Intent
     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
 
 internal object AppUpdates {
-    val manager by lazy { UpdateManager(App.app, ServerUpdateSource(App.app)) }
+    val manager by lazy { UpdateManager(App.app, ServerUpdateSource(Link.httpClient)) }
 }
 
 class UpdateFileProvider : FileProvider()

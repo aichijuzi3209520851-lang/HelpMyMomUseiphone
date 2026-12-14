@@ -19,6 +19,13 @@ internal object RtcEngine {
             .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext))
             .createPeerConnectionFactory()
     }
+
+    /**
+     * 后台预热。首次触碰 [factory] 会串行做 dlopen libjingle、EGL 初始化和 MediaCodecList 枚举，
+     * 放在主线程上就是会话开始瞬间的一次长冻结。lazy 默认是同步锁，任意线程调用都安全；
+     * 这里只负责把这段开销挪出主线程，真正的构造仍由 RtcSession 在各自的线程完成。
+     */
+    fun warmUp() { runCatching { factory } }
 }
 
 /** 一轮屏幕共享只创建一个 PeerConnection，禁止采集麦克风和摄像头。 */
@@ -163,7 +170,8 @@ internal class RtcSession(
         fun opened() {
             if (!ready && dc.state() == DataChannel.State.OPEN) {
                 ready = true
-                channelReady()
+                // RtcSession 可能在工作线程上构造，channelReady 会写标注状态，必须回到主线程。
+                post { channelReady() }
             }
         }
         dc.registerObserver(object : DataChannel.Observer {
