@@ -153,6 +153,9 @@ def main():
     adb("shell", "cmd", "statusbar", "collapse")
     adb("shell", "am", "force-stop", "com.lcw.assist")
     adb("shell", "pm", "clear", "com.lcw.assist")
+    # 清数据会撤销运行时权限；补齐后再测，否则首页只会停在"请先开启本机通知"
+    adb("shell", "pm", "grant", "com.lcw.assist", "android.permission.POST_NOTIFICATIONS")
+    adb("shell", "appops", "set", "com.lcw.assist", "SYSTEM_ALERT_WINDOW", "allow")
     adb("shell", "pm", "grant", "com.lcw.assist", "android.permission.POST_NOTIFICATIONS")
     adb("shell", "appops", "set", "com.lcw.assist", "SYSTEM_ALERT_WINDOW", "allow")
     adb("shell", "dumpsys", "deviceidle", "whitelist", "+com.lcw.assist")
@@ -163,7 +166,12 @@ def main():
     adb("shell", "wm", "dismiss-keyguard")
     adb("shell", "am", "start", "-n", "com.lcw.assist/.MainActivity")
     time.sleep(3)
-    n = wait("我需要对方帮助", 8)
+    # 1.4 起多了首次启动引导页，先点掉再找角色卡片
+    guide = wait('开始设置', 4)
+    if guide:
+        tap(guide)
+        time.sleep(1)
+    n = wait("请家人帮忙", 8)
     if not n:
         show("role screen missing")
         return 1

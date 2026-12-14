@@ -28,6 +28,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -416,6 +418,7 @@ private fun RoleCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FamilyBar(revision: Int, add: () -> Unit) {
     val people = remember(revision) { AssistLink.prefs.family() }
@@ -424,9 +427,19 @@ private fun FamilyBar(revision: Int, add: () -> Unit) {
     val busy by AssistLink.unpairing.collectAsState()
     var show by remember { mutableStateOf(false) }
     var remove by remember { mutableStateOf<Prefs.Family?>(null) }
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-        TextButton(onClick = { show = true }, enabled = !busy) { Text("我的家人（${people.size}）", fontSize = 17.sp) }
-        TextButton(onClick = add, enabled = !busy) { Text("＋ 添加家人", fontSize = 17.sp) }
+    // 窄屏 + 大字体时两个按钮放不下一行；用 FlowRow 整体换行，
+    // 而不是让"＋ 添加家人"在按钮内部断成"＋ 添加 / 家人"这种孤字。
+    FlowRow(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        TextButton(onClick = { show = true }, enabled = !busy) {
+            Text("我的家人（${people.size}）", fontSize = 17.sp, maxLines = 1)
+        }
+        TextButton(onClick = add, enabled = !busy) {
+            Text("＋ 添加家人", fontSize = 17.sp, maxLines = 1)
+        }
     }
     if (show) AlertDialog(onDismissRequest = { show = false },
         title = { Text("我的家人") },
@@ -441,11 +454,16 @@ private fun FamilyBar(revision: Int, add: () -> Unit) {
                         else -> "离线"
                     }
                     Text("${person.name} · ${person.id.takeLast(4)}", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    // 窄屏 + 大字体时"当前 · 离线"和"解除配对"挤在一行会把后者断成孤字
+                    FlowRow(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
                         TextButton(enabled = index != 0 && AssistLink.isController, onClick = { AssistLink.choose(person); show = false }) {
-                            Text(if (index == 0) "当前 · $status" else status)
+                            Text(if (index == 0) "当前 · $status" else status, maxLines = 1)
                         }
-                        TextButton(onClick = { remove = person }) { Text("解除配对", color = Color(0xFFB42318)) }
+                        TextButton(onClick = { remove = person }) { Text("解除配对", color = Color(0xFFB42318), maxLines = 1) }
                     }
                 }
             }
@@ -594,8 +612,18 @@ private fun ClaimScreen(done: () -> Unit = {}) {
     // 输满 6 位自动开始配对；错了改一位重试即可
     LaunchedEffect(code) { if (code.length == 6) submit() }
 
+    val scroll = rememberScrollState()
+    LaunchedEffect(err) {
+        if (err != null) {
+            // 键盘弹出时 imePadding 压缩视口，错误文案正好落在被输入法遮住的边缘。
+            // 等新文案完成测量后滚到底，把提示和"配对"按钮一起露出来。
+            delay(120)
+            scroll.animateScrollTo(scroll.maxValue)
+        }
+    }
+
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+        Modifier.fillMaxSize().verticalScroll(scroll)
             .padding(horizontal = 24.dp).imePadding(),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {

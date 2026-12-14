@@ -132,10 +132,11 @@ fun SettingsScreen(onBack: () -> Unit, onReplayGuide: () -> Unit) {
                     else "优先直连，失败时尝试加密中继。直连会向对方和 Cloudflare 地址探测服务暴露网络地址。",
                     fontSize = 16.sp, color = Ui.TextSecondary)
                 Spacer(Modifier.height(12.dp))
-                ActionButton(if (onlyRelay) "下次优先直连" else "下次仅用加密中继", {
+                // 窄屏 + 1.5 倍字体下八个字符会在按钮里断成孤字，改用等长的六字标签并铺满卡片宽度
+                ActionButton(if (onlyRelay) "下次优先直连" else "下次仅用中继", {
                     onlyRelay = !onlyRelay
                     AssistLink.prefs.relayOnly = onlyRelay
-                })
+                }, Modifier.fillMaxWidth())
             }
             AppUpdateCard()
 

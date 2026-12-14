@@ -10,6 +10,7 @@
 .cxx
 local.properties
 /server/out
+/server/tools/out/
 /keystore
 /keystore.properties
 

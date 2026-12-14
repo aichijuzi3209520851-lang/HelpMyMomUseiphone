@@ -28,7 +28,7 @@ HOST = os.environ.get("ASSIST_HOST", "8.130.152.212")
 BASE = f"https://{HOST}/assist"
 OUT = os.path.join(HERE, "out")
 os.makedirs(OUT, exist_ok=True)
-CTX = ssl.create_default_context(cafile=os.path.join(HERE, "assist.crt"))
+CTX = ssl.create_default_context(cafile=os.path.join(os.path.dirname(HERE), "assist.crt"))
 CTX.check_hostname = False  # 证书 SAN 是 IP；App 端固定的是公钥指纹
 T0 = time.time()
 cw = None

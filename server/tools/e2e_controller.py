@@ -82,12 +82,20 @@ def main():
     adb("shell", "cmd", "statusbar", "collapse")
     adb("shell", "am", "force-stop", "com.lcw.assist")
     adb("shell", "pm", "clear", "com.lcw.assist")
+    # 清数据会撤销运行时权限；补齐后再测，否则首页只会停在"请先开启本机通知"
+    adb("shell", "pm", "grant", "com.lcw.assist", "android.permission.POST_NOTIFICATIONS")
+    adb("shell", "appops", "set", "com.lcw.assist", "SYSTEM_ALERT_WINDOW", "allow")
     adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
     adb("shell", "wm", "dismiss-keyguard")
     r = adb("shell", "am", "start", "-n", "com.lcw.assist/.MainActivity")
     log("am start:", r.stdout.strip(), r.stderr.strip())
     time.sleep(3)
-    n = wait("我去帮助对方", 8)
+    # 1.4 起多了首次启动引导页，先点掉再找角色卡片
+    guide = wait('开始设置', 4)
+    if guide:
+        tap(guide)
+        time.sleep(1)
+    n = wait("帮助家人", 8)
     if not n:
         act = adb("shell", "dumpsys", "activity", "activities").stdout
         i = act.rfind("topResumedActivity")
@@ -122,7 +130,7 @@ def main():
         return 1
     log("pair code:", code)
 
-    field = wait("配对码", 8)
+    field = wait("配对码输入框", 8)
     if not field:
         show("claim screen missing")
         fh.kill()
@@ -137,7 +145,7 @@ def main():
         tap(btn)
 
     # ---- 3. 请求协助 ----
-    req = wait("请求协助", 15, exact=True)
+    req = wait("开始帮助", 15, exact=True)
     if not req:
         show("controller home missing")
         fh.kill()
@@ -154,7 +162,7 @@ def main():
     time.sleep(3.0)
 
     # ---- 4. 在画面上画 ----
-    box = find("对方屏幕")
+    box = wait("对方屏幕", 25)
     if not box:
         show("video box missing")
         fh.kill()
@@ -176,7 +184,7 @@ def main():
         time.sleep(0.4)
         return True
 
-    chip("常驻")
+    chip("标记常驻")
     chip("圆圈")
     swipe(x1 + 0.30 * bw, y1 + 0.25 * bh, x1 + 0.70 * bw, y1 + 0.45 * bh, 500)
     chip("黄色")

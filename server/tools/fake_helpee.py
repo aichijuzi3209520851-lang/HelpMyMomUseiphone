@@ -23,7 +23,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 HOST = os.environ.get("ASSIST_HOST", "8.130.152.212")
 OUT = os.path.join(HERE, "out")
 os.makedirs(OUT, exist_ok=True)
-CTX = ssl.create_default_context(cafile=os.path.join(HERE, "assist.crt"))
+CTX = ssl.create_default_context(cafile=os.path.join(os.path.dirname(HERE), "assist.crt"))
 CTX.check_hostname = False
 T0 = time.time()
 W, H = 531, 1180
@@ -37,12 +37,15 @@ def log(*a):
         f.write(line + "\n")
 
 
-def open_ws(path, token=None, name=None):
+def open_ws(path, token=None, name=None, protocol=None):
     headers = {}
     if token:
         headers["Authorization"] = "Bearer " + token
     if name:
         headers["X-Device-Name"] = quote(name)
+    # 协议 2 起服务端要求视频连接带合法 sid，控制消息也必须带 sid
+    if protocol:
+        headers["X-Assist-Protocol"] = str(protocol)
     return connect(f"wss://{HOST}/assist{path}", ssl=CTX, additional_headers=headers,
                    max_size=None, open_timeout=10)
 
@@ -60,15 +63,16 @@ def base_image():
 
 
 class Video(threading.Thread):
-    def __init__(self, token, stop):
+    def __init__(self, token, stop, sid):
         super().__init__(daemon=True)
         self.token = token
         self.stop = stop
+        self.sid = sid
         self.frames = 0
 
     def run(self):
         try:
-            ws = open_ws("/ws?ch=video", self.token)
+            ws = open_ws(f"/ws?ch=video&sid={self.sid}", self.token, protocol=2)
         except Exception as e:
             log("video open failed:", e)
             return
@@ -133,9 +137,10 @@ def main():
 
     # ---- 2. 控制通道 ----
     global cw
-    cw = open_ws("/ws?ch=ctl", token)
-    cw.send(json.dumps({"t": "perms", "overlay": True, "notif": True, "a11y": False,
-                        "battery": True, "service": True, "sdk": 37}))
+    cw = open_ws("/ws?ch=ctl", token, protocol=2)
+    perms = {"t": "perms", "overlay": True, "notif": True, "a11y": False,
+            "battery": True, "service": True, "sdk": 37, "receive": True}
+    cw.send(json.dumps(perms))
     stop = threading.Event()
     video = None
     sid = 0
@@ -162,14 +167,17 @@ def main():
             log("welcome peer_online=", o.get("peer", {}).get("online"))
         elif t == "presence":
             log("presence online=", o.get("online"))
+            # 服务端只在双方控制通道都在线时转发 perms；对端上线后必须重发一次
+            if o.get("online"):
+                cw.send(json.dumps(perms))
         elif t == "req":
             sid = o.get("sid")
             log("req sid=", sid)
             cw.send(json.dumps({"t": "accept", "sid": sid}))
             time.sleep(1.2)
             cw.send(json.dumps({"t": "ready", "sid": sid}))
-            cw.send(json.dumps({"t": "meta", "sid": sid, "w": W, "h": H, "dw": 1080, "dh": 2400}))
-            video = Video(token, stop)
+            cw.send(json.dumps({"t": "meta", "sid": sid, "w": W, "h": H, "dw": 1080, "dh": 2400, "rev": 1}))
+            video = Video(token, stop, sid)
             video.start()
             started_at = time.time()
         elif t == "ink":
