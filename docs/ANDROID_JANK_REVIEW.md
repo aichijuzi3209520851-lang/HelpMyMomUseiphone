@@ -2,6 +2,22 @@
 
 2026-12-14。评估对象：`com.lcw.assist` v2.0.0（versionCode 10），源码为当前工作区 HEAD `ced341a`，构建产物 `assist-v2.0.0-release.apk`。
 
+> **文件路径与行号对应排查当时的扁平包结构**（`Link.kt`、`LinkService.kt`、`Logx.kt` 等）。
+> 后续重构已按职责分层并重命名，映射关系如下，行号不再有效：
+>
+> | 文中路径 | 现路径 |
+> |---|---|
+> | `Link.kt` | `session/AssistLink.kt` |
+> | `LinkService.kt` | `service/AssistLinkService.kt` |
+> | `Logx.kt` | `util/AppLog.kt` |
+> | `Prefs.kt` / `Config.kt` | `data/Prefs.kt` / `data/Config.kt` |
+> | `Proto.kt` / `RelayClient.kt` / `RelayTransport.kt` / `TurnTunnel.kt` | `net/` 下同名文件 |
+> | `SessionDeadlines.kt` / `RtcSession.kt` / `RtcIdentity.kt` / `AnnotationState.kt` | `session/` 下同名文件 |
+> | `CaptureService.kt` / `AssistAccessibilityService.kt` | `service/` 下同名文件 |
+> | `AppUpdates.kt` | `update/AppUpdates.kt` |
+> | `SettingsScreen.kt` / `OnboardingScreen.kt` / `UpdateUi.kt` / `InkOverlayView.kt` | `ui/` 下同名文件 |
+> | `server/relay.py` | `server/relay.py`（入口）+ `server/assist_relay/`（实现包） |
+
 **本文全部结论来自静态代码与构建产物分析，没有任何真机实测数据。** `docs/VALIDATION_V1_4.md:64-65` 与 `.shots/phone-package-smoke.md:40` 均记录"两台用户指定红米手机未连接"，既有验证全部在 API 24 / 31 / 34 / 37 的 x86_64 官方模拟器镜像上完成。模拟器是软件渲染、x86 指令集、无厂商后台策略；真机是 arm64、硬件渲染、HyperOS 的自启动/省电/悬浮窗/无障碍策略。两者性能特征不可互相外推。文中所有"改动"都必须先建立基线再验证，不构成收益承诺。
 
 ---

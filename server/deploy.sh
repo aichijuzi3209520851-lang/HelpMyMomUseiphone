@@ -9,7 +9,9 @@ DIR="$(cd "$(dirname "$0")" && pwd)"
 if command -v cygpath >/dev/null 2>&1; then WDIR="$(cygpath -w "$DIR")"; else WDIR="$DIR"; fi
 
 ssh "$SSH_ALIAS" 'rm -rf /tmp/assist-deploy && mkdir -p /tmp/assist-deploy'
+# assist_relay/ 是实现包，必须和入口 relay.py 一起上传，否则线上会 ImportError
 scp "$WDIR\requirements.lock.txt" "$WDIR\relay.py" "$WDIR\assist.conf" "$WDIR\assist-relay.service" "$WDIR\install_remote.sh" "$SSH_ALIAS:/tmp/assist-deploy/"
+scp -r "$WDIR\assist_relay" "$SSH_ALIAS:/tmp/assist-deploy/"
 ssh "$SSH_ALIAS" 'bash /tmp/assist-deploy/install_remote.sh'
 
 # 拉回证书，供本机联调脚本使用（App 内固定的是公钥指纹 SPKI）

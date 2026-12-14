@@ -6,14 +6,23 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
+import com.lcw.assist.data.Config
+import com.lcw.assist.data.Prefs
+import com.lcw.assist.net.Proto
+import com.lcw.assist.net.RelayClient
+import com.lcw.assist.service.AssistLinkService
+import com.lcw.assist.session.AssistLink
+import com.lcw.assist.session.RtcIdentity
+import com.lcw.assist.session.RtcSession
+import com.lcw.assist.session.Session
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import okhttp3.WebSocket
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
-import java.util.concurrent.ArrayBlockingQueue
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicReference
 
 /** 仅在隔离模拟器上显式开启，临时配对、合成画面，最后撤销本次测试令牌。 */
 class RtcVideoTest {
@@ -45,8 +54,8 @@ class RtcVideoTest {
             prefs.relayOnly = force
             prefs.savePairing(claim.getString("token"), self, other, "RTC test", "controller")
             inst.runOnMainSync {
-                Link.setup(inst.targetContext)
-                Link.useTransport(client, android.os.SystemClock::elapsedRealtime)
+                AssistLink.setup(inst.targetContext)
+                AssistLink.useTransport(client, android.os.SystemClock::elapsedRealtime)
             }
             scenario = ActivityScenario.launch(MainActivity::class.java)
             val remoteToken = requireNotNull(tokens.poll(20, TimeUnit.SECONDS))
@@ -58,12 +67,12 @@ class RtcVideoTest {
             }, { _, _ -> }, {})
             val socket = requireNotNull(ws.poll(20, TimeUnit.SECONDS))
             repeat(100) {
-                if (!Link.peerOnline.value) Thread.sleep(100)
+                if (!AssistLink.peerOnline.value) Thread.sleep(100)
             }
             socket.send(Proto.obj("perms").put("receive",true).put("service",true)
                 .put("overlay",true).put("notif",true).toString())
-            repeat(100) { if (Link.perms.value?.receive != true) Thread.sleep(100) }
-            inst.runOnMainSync { Link.request() }
+            repeat(100) { if (AssistLink.perms.value?.receive != true) Thread.sleep(100) }
+            inst.runOnMainSync { AssistLink.request() }
             val req = requireNotNull(requests.poll(12, TimeUnit.SECONDS))
             val sid = req.getLong("sid")
             assertEquals(force, req.getBoolean("relayOnly"))
@@ -86,25 +95,25 @@ class RtcVideoTest {
                     surface.unlockCanvasAndPost(canvas)
                 }
                 Thread.sleep(160)
-                if (Link.rtcSize.value != null && Link.meta.value != null && Link.videoStats.value.contains("ms")) {
+                if (AssistLink.rtcSize.value != null && AssistLink.meta.value != null && AssistLink.videoStats.value.contains("ms")) {
                     val screenshot = inst.uiAutomation.takeScreenshot()
                     val center = screenshot.getPixel(screenshot.width / 2, screenshot.height / 2)
                     screenshot.recycle()
                     if (Color.green(center) - Color.red(center) < 100) continue
                     assertTrue(messages.any { it.optString("t") == "quality" })
-                    assertEquals(if (force) "加密中继" else "加密直连", Link.route.value)
+                    assertEquals(if (force) "加密中继" else "加密直连", AssistLink.route.value)
                     assertNotNull(prefs.peerKey)
                     socket.send(Proto.obj("meta").put("sid", sid).put("rev", 2).put("w",360)
                         .put("h",640).put("dw",360).put("dh",640).put("grant","forged").toString())
                     Thread.sleep(500)
-                    assertFalse(Link.control.value)
-                    assertEquals(1, Link.meta.value?.rev)
+                    assertFalse(AssistLink.control.value)
+                    assertEquals(1, AssistLink.meta.value?.rev)
                     return
                 }
             }
-            fail("size=${Link.rtcSize.value} route=${Link.route.value} stats=${Link.videoStats.value}")
+            fail("size=${AssistLink.rtcSize.value} route=${AssistLink.route.value} stats=${AssistLink.videoStats.value}")
         } finally {
-            inst.runOnMainSync { Link.endSession(); LinkService.stop(inst.targetContext); sender?.close() }
+            inst.runOnMainSync { AssistLink.endSession(); AssistLinkService.stop(inst.targetContext); sender?.close() }
             scenario?.close()
             stop?.invoke()
             pair.cancel()
@@ -141,11 +150,11 @@ class RtcProjectionTest {
             prefs.onboarded = true
             prefs.savePairing(requireNotNull(tokens.poll(20, TimeUnit.SECONDS)), other, self, "RTC test", "helpee")
             inst.runOnMainSync {
-                Link.setup(inst.targetContext)
-                Link.useTransport(client, android.os.SystemClock::elapsedRealtime)
+                AssistLink.setup(inst.targetContext)
+                AssistLink.useTransport(client, android.os.SystemClock::elapsedRealtime)
             }
             scenario = ActivityScenario.launch(MainActivity::class.java)
-            compose.waitUntil(15000) { LinkService.running && Link.connected.value }
+            compose.waitUntil(15000) { AssistLinkService.running && AssistLink.connected.value }
             val connections = ArrayBlockingQueue<WebSocket>(1)
             var turn: JSONObject? = null
             val sid = 1234567890123456789L
@@ -162,11 +171,11 @@ class RtcProjectionTest {
                     "rtc" -> receiver?.receive(JSONObject(o.getString("payload")))
                 }
             }, { _, _ -> }, {})
-            compose.waitUntil(15000) { Link.peerOnline.value && connections.isNotEmpty() }
+            compose.waitUntil(15000) { AssistLink.peerOnline.value && connections.isNotEmpty() }
             connections.peek()!!.send(Proto.obj("req").put("sid",sid).put("rtc",true).toString())
-            compose.waitUntil(10000) { Link.session.value == Session.REQUESTED }
+            compose.waitUntil(10000) { AssistLink.session.value == Session.REQUESTED }
             compose.onNodeWithText("同意共享屏幕").performClick()
-            compose.waitUntil(120000) { Link.session.value == Session.LIVE }
+            compose.waitUntil(120000) { AssistLink.session.value == Session.LIVE }
             compose.waitUntil(22000) { size.get() > 0 && meta.get() != null }
             assertTrue(meta.get().getString("grant").isEmpty())
             assertNotNull(prefs.peerKey)
@@ -175,9 +184,9 @@ class RtcProjectionTest {
                 compose.waitUntil(12000) { size.get() == edge }
             }
             assertFalse(leaked.get())
-            assertEquals(Session.LIVE, Link.session.value)
+            assertEquals(Session.LIVE, AssistLink.session.value)
         } finally {
-            inst.runOnMainSync { Link.endSession(); LinkService.stop(inst.targetContext); receiver?.close() }
+            inst.runOnMainSync { AssistLink.endSession(); AssistLinkService.stop(inst.targetContext); receiver?.close() }
             scenario?.close()
             stop?.invoke()
             pair.cancel()

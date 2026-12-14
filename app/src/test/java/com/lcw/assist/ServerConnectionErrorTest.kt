@@ -1,5 +1,6 @@
 package com.lcw.assist
 
+import com.lcw.assist.net.serverConnectionError
 import java.io.IOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException

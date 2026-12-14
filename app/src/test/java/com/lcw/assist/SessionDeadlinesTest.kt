@@ -1,5 +1,7 @@
 package com.lcw.assist
 
+import com.lcw.assist.session.SessionDeadlines
+import com.lcw.assist.session.WaitPhase
 import org.junit.Assert.*
 import org.junit.Test
 

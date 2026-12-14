@@ -3,17 +3,12 @@ package com.lcw.assist
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.SystemBarStyle
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.systemBarsPadding
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import android.os.SystemClock
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -28,21 +23,24 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,30 +56,30 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import com.lcw.assist.session.AssistLink
+import com.lcw.assist.session.RtcEngine
+import com.lcw.assist.session.Session
 import com.lcw.assist.ui.AssistDialog
 import com.lcw.assist.ui.AssistTheme
-import com.lcw.assist.ui.Ui
-import androidx.activity.compose.BackHandler
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.ui.semantics.contentDescription
-import com.lcw.assist.ui.ViewModeButton
 import com.lcw.assist.ui.PriorityToolbar
 import com.lcw.assist.ui.ToolOptions
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
+import com.lcw.assist.ui.Ui
+import com.lcw.assist.ui.ViewModeButton
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.sin
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 class AssistActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -95,12 +93,12 @@ class AssistActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        Link.acquire()
+        AssistLink.acquire()
     }
 
     override fun onStop() {
         super.onStop()
-        Link.release()
+        AssistLink.release()
     }
 
 
@@ -131,25 +129,25 @@ private const val FADE_MS = 3000L
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LiveScreen(onEnd: () -> Unit) {
-    val session by Link.session.collectAsState()
-    val meta by Link.meta.collectAsState()
-    val snapshot by Link.annotations.collectAsState()
-    val recovering by Link.recovering.collectAsState()
-    val rtc by Link.rtc.collectAsState()
-    val videoSize by Link.rtcSize.collectAsState()
-    val route by Link.route.collectAsState()
-    val stats by Link.videoStats.collectAsState()
-    val age by Link.frameAge.collectAsState()
-    val rtt by Link.rtt.collectAsState()
-    val decodeMs by Link.decodeMs.collectAsState()
-    val quality by Link.quality.collectAsState()
-    val auto by Link.qualityAuto.collectAsState()
-    val sid = Link.sid
+    val session by AssistLink.session.collectAsState()
+    val meta by AssistLink.meta.collectAsState()
+    val snapshot by AssistLink.annotations.collectAsState()
+    val recovering by AssistLink.recovering.collectAsState()
+    val rtc by AssistLink.rtc.collectAsState()
+    val videoSize by AssistLink.rtcSize.collectAsState()
+    val route by AssistLink.route.collectAsState()
+    val stats by AssistLink.videoStats.collectAsState()
+    val age by AssistLink.frameAge.collectAsState()
+    val rtt by AssistLink.rtt.collectAsState()
+    val decodeMs by AssistLink.decodeMs.collectAsState()
+    val quality by AssistLink.quality.collectAsState()
+    val auto by AssistLink.qualityAuto.collectAsState()
+    val sid = AssistLink.sid
     var bitmap by remember(sid, meta?.rev) { mutableStateOf<Bitmap?>(null) }
-    val allowed by Link.control.collectAsState()
+    val allowed by AssistLink.control.collectAsState()
     var operating by remember(sid, allowed) { mutableStateOf(allowed) }
-    var tool by rememberSaveable(sid) { mutableStateOf(Link.TOOL_PEN) }
-    var color by rememberSaveable(sid) { mutableStateOf(Link.COLOR_RED) }
+    var tool by rememberSaveable(sid) { mutableStateOf(AssistLink.TOOL_PEN) }
+    var color by rememberSaveable(sid) { mutableStateOf(AssistLink.COLOR_RED) }
     var showEnd by remember { mutableStateOf(false) }
     var showTools by rememberSaveable(sid) { mutableStateOf(false) }
     var full by rememberSaveable(sid) { mutableStateOf(false) }
@@ -164,21 +162,21 @@ fun LiveScreen(onEnd: () -> Unit) {
     LaunchedEffect(session) { if (session == Session.IDLE) onEnd() }
     LaunchedEffect(visible, sid, meta?.rev) {
         if (!visible) return@LaunchedEffect
-        Link.frames.collect { bytes ->
+        AssistLink.frames.collect { bytes ->
             bitmap = if (bytes == null) null else withContext(Dispatchers.Default) {
                 val start = SystemClock.elapsedRealtime()
                 // 帧里带 12 字节头，直接按偏移解码，省掉主线程上的一次整帧拷贝。
-                BitmapFactory.decodeByteArray(bytes, Link.FRAME_HEADER, bytes.size - Link.FRAME_HEADER)
-                    .also { Link.recordDecode(SystemClock.elapsedRealtime() - start) }
+                BitmapFactory.decodeByteArray(bytes, AssistLink.FRAME_HEADER, bytes.size - AssistLink.FRAME_HEADER)
+                    .also { AssistLink.recordDecode(SystemClock.elapsedRealtime() - start) }
             }
         }
     }
     LaunchedEffect(visible) {
         while (visible) {
             delay(100)
-            Link.tickAnnotations()
+            AssistLink.tickAnnotations()
             // 只有正在淡出的笔迹才需要按时间重绘；否则不必每 100ms 触发一次绘制。
-            val live = Link.annotations.value
+            val live = AssistLink.annotations.value
             if (live.strokes.any { it.expiresAt != 0L && it.expiresAt > SystemClock.elapsedRealtime() }) {
                 now = SystemClock.elapsedRealtime()
             }
@@ -248,30 +246,30 @@ fun LiveScreen(onEnd: () -> Unit) {
                                         val moved = (change.position - down.position).getDistance() >= viewConfiguration.touchSlop
                                         end = if (dragging || moved) norm(change.position) else start
                                         if (!change.pressed) {
-                                            if (!dragging) Link.gesture("touch", start.x, start.y, end.x, end.y, change.uptimeMillis - down.uptimeMillis)
+                                            if (!dragging) AssistLink.gesture("touch", start.x, start.y, end.x, end.y, change.uptimeMillis - down.uptimeMillis)
                                             break
                                         }
-                                        if (Link.canDrag && (dragging || moved) && change.uptimeMillis - lastSent >= 35) {
-                                            Link.gesture(if (dragging) "dragMove" else "dragStart", start.x, start.y, end.x, end.y)
+                                        if (AssistLink.canDrag && (dragging || moved) && change.uptimeMillis - lastSent >= 35) {
+                                            AssistLink.gesture(if (dragging) "dragMove" else "dragStart", start.x, start.y, end.x, end.y)
                                             lastSent = change.uptimeMillis
                                             dragging = true
                                         }
                                     }
                                 } finally {
-                                    if (dragging) Link.gesture("dragEnd", endX = end.x, endY = end.y)
+                                    if (dragging) AssistLink.gesture("dragEnd", endX = end.x, endY = end.y)
                                 }
                                 return@awaitEachGesture
                             }
                             var lastPoint = start
-                            val id = Link.newStroke()
+                            val id = AssistLink.newStroke()
                             val revision = m?.rev
                             val pending = mutableListOf(start)
                             var seq = 0
                             var last = SystemClock.elapsedRealtime()
                             fun flush(final: Boolean) {
-                                if (revision != Link.meta.value?.rev || Link.recovering.value) return
-                                val pts = if (tool == Link.TOOL_PEN) pending.toList() else listOf(start, lastPoint)
-                                Link.sendStroke(id, seq++, tool, color, pts.flatMap { listOf(it.x, it.y) }.toFloatArray(), final)
+                                if (revision != AssistLink.meta.value?.rev || AssistLink.recovering.value) return
+                                val pts = if (tool == AssistLink.TOOL_PEN) pending.toList() else listOf(start, lastPoint)
+                                AssistLink.sendStroke(id, seq++, tool, color, pts.flatMap { listOf(it.x, it.y) }.toFloatArray(), final)
                                 pending.clear()
                             }
                             flush(false)
@@ -283,13 +281,13 @@ fun LiveScreen(onEnd: () -> Unit) {
                                     val point = norm(change.position)
                                     if (hypot(point.x - lastPoint.x, point.y - lastPoint.y) > 0.004f) {
                                         lastPoint = point
-                                        if (tool == Link.TOOL_PEN) pending.add(point)
+                                        if (tool == AssistLink.TOOL_PEN) pending.add(point)
                                     }
                                     val t = SystemClock.elapsedRealtime()
-                                    if (t - last >= 33 || pending.size >= 512) { last = t; flush(false); Link.sendPtr(point.x, point.y, true) }
+                                    if (t - last >= 33 || pending.size >= 512) { last = t; flush(false); AssistLink.sendPtr(point.x, point.y, true) }
                                     change.consume(); pressed = change.pressed
                                 }
-                            } finally { flush(true); Link.sendPtr(lastPoint.x, lastPoint.y, false) }
+                            } finally { flush(true); AssistLink.sendPtr(lastPoint.x, lastPoint.y, false) }
                         }
                     }) {
                     val stream = rtc
@@ -329,8 +327,8 @@ fun LiveScreen(onEnd: () -> Unit) {
         } else if (!full) Column(Modifier.fillMaxWidth().padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             PriorityToolbar(tool, snapshot.persist, readyToDraw && !showEnd, snapshot.strokes.isNotEmpty(),
                 onTool = { tool = it },
-                onUndo = { snapshot.strokes.lastOrNull()?.let { Link.sendUndo(it.id) } },
-                onClear = { Link.sendClear() }, onMore = { showTools = true })
+                onUndo = { snapshot.strokes.lastOrNull()?.let { AssistLink.sendUndo(it.id) } },
+                onClear = { AssistLink.sendClear() }, onMore = { showTools = true })
         }
     }
     if (showTools && visible) {
@@ -339,17 +337,17 @@ fun LiveScreen(onEnd: () -> Unit) {
             ToolOptions(tool, color, snapshot.persist, quality, auto, readyToDraw,
                 if (rtc != null) "$route\n$stats" else "兼容模式\n网络往返 ${rtt}ms\n画面传输 ${age}ms\n解码 ${decodeMs}ms",
                 onTool = { tool = it; operating = false; showTools = false }, onColor = { color = it },
-                onPersist = { Link.sendPersist(it) }, onQuality = { tier, automatic -> Link.setQuality(tier, automatic) },
-                onClear = { Link.sendClear() })
+                onPersist = { AssistLink.sendPersist(it) }, onQuality = { tier, automatic -> AssistLink.setQuality(tier, automatic) },
+                onClear = { AssistLink.sendClear() })
         }
     }
 
     if (showEnd) AssistDialog(title = "结束协助？", text = "结束后双方停止共享并清除标记。", confirm = "结束协助", danger = true,
-        onConfirm = { Link.endSession(); onEnd() }, onDismiss = { showEnd = false })
+        onConfirm = { AssistLink.endSession(); onEnd() }, onDismiss = { showEnd = false })
 }
 
 private fun inkColor(name: String): Color =
-    if (name == Link.COLOR_YELLOW) Ui.InkYellow else Ui.InkRed
+    if (name == AssistLink.COLOR_YELLOW) Ui.InkYellow else Ui.InkRed
 
 private fun DrawScope.drawStroke(s: LocalStroke, now: Long, persist: Boolean) {
     val base = s.color
@@ -364,7 +362,7 @@ private fun DrawScope.drawStroke(s: LocalStroke, now: Long, persist: Boolean) {
     val w = size.width
     val h = size.height
     when (s.tool) {
-        Link.TOOL_TAP -> {
+        AssistLink.TOOL_TAP -> {
             val p = s.pts.first()
             val cx = p.x * w
             val cy = p.y * h
@@ -372,7 +370,7 @@ private fun DrawScope.drawStroke(s: LocalStroke, now: Long, persist: Boolean) {
             drawCircle(c, sw * 2.4f, Offset(cx, cy), style = Stroke(sw * 0.55f))
             drawCircle(c.copy(alpha = alpha * 0.5f), sw * 3.8f, Offset(cx, cy), style = Stroke(sw * 0.4f))
         }
-        Link.TOOL_PEN -> {
+        AssistLink.TOOL_PEN -> {
             if (s.pts.size == 1) {
                 val p = s.pts[0]
                 drawCircle(c, sw / 2, Offset(p.x * w, p.y * h))
@@ -380,7 +378,7 @@ private fun DrawScope.drawStroke(s: LocalStroke, now: Long, persist: Boolean) {
             }
             drawPath(s.pathFor(w, h), c, style = Stroke(sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
         }
-        Link.TOOL_CIRCLE -> {
+        AssistLink.TOOL_CIRCLE -> {
             if (s.pts.size < 2) return
             val a = s.pts[0]
             val b = s.pts[1]
@@ -392,7 +390,7 @@ private fun DrawScope.drawStroke(s: LocalStroke, now: Long, persist: Boolean) {
                 drawOval(c, Offset(left, top), Size(ww, hh), style = Stroke(sw))
             }
         }
-        Link.TOOL_ARROW -> {
+        AssistLink.TOOL_ARROW -> {
             if (s.pts.size < 2) return
             val a = s.pts[0]
             val b = s.pts[1]
@@ -421,7 +419,7 @@ private fun DrawScope.drawStroke(s: LocalStroke, now: Long, persist: Boolean) {
 @Composable
 private fun RemoteNavigation(action: String, label: String, enabled: Boolean) {
     val tint = if (enabled) Color.White else Color.Gray
-    androidx.compose.material3.TextButton({ Link.gesture(action) }, enabled = enabled) {
+    androidx.compose.material3.TextButton({ AssistLink.gesture(action) }, enabled = enabled) {
         Canvas(Modifier.size(20.dp)) {
             val w = size.width
             val outline = Path().apply {

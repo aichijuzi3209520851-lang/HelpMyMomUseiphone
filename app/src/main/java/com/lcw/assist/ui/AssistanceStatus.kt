@@ -1,7 +1,7 @@
 package com.lcw.assist.ui
 
-import com.lcw.assist.ConnectionState
-import com.lcw.assist.Session
+import com.lcw.assist.session.ConnectionState
+import com.lcw.assist.session.Session
 
 enum class StatusTone { Ready, Waiting, Attention, Sharing }
 

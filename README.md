@@ -295,11 +295,26 @@ Nginx 终止 TLS，aiohttp 负责鉴权、配对和转发。业务会话状态�
 │       ├── test/                        # 期限与标注单元测试
 │       └── androidTest/                 # 状态、服务、投屏与升级测试
 ├── server/
-│   ├── relay.py                         # aiohttp 中转、SQLite 与清理任务
-│   ├── test_relay.py                    # 本地隔离自动测试
+│   ├── relay.py                         # 入口：日志配置与启动
+│   ├── assist_relay/                    # 实现包
+│   │   ├── config.py                    # 环境变量与资源上限
+│   │   ├── protocol.py                  # 消息白名单、sid 校验与编码
+│   │   ├── store.py                     # 设备令牌与配对码持久化
+│   │   ├── ratelimit.py                 # 配对码领取失败限流
+│   │   ├── session.py                   # 连接、单向视频管道与一对设备的会话
+│   │   ├── turn.py                      # TURN 短期凭据与 WebSocket 隧道
+│   │   ├── handlers.py                  # HTTP / WebSocket 处理函数
+│   │   ├── runtime.py                   # 进程级共享状态与后台循环
+│   │   └── app.py                       # 路由注册与应用装配
+│   ├── tests/test_relay.py              # 本地隔离自动测试
+│   ├── tools/                           # 一次性开发脚本，不参与部署
+│   │   ├── adb_ui.py / capture_*.py / check_frames.py   # 模拟器界面与截图核对
+│   │   ├── e2e_*.py / fake_*.py                        # 单设备端到端验证
+│   │   ├── icons/                                       # 启动图标生成
+│   │   └── apk/verify_apk_strings.py                    # 发布包字符串核对
 │   ├── requirements.lock.txt            # 已实测环境的依赖锁定清单
 │   ├── assist.conf                      # Nginx 反向代理配置
-│   ├── assist-relay.service              # 本项目独立 Python 环境的 systemd 单元
+│   ├── assist-relay.service             # 本项目独立 Python 环境的 systemd 单元
 │   ├── deploy.sh                        # 远程上传及部署入口
 │   └── install_remote.sh                # 备份、环境、配置及服务安装
 ├── docs/
@@ -312,21 +327,29 @@ Nginx 终止 TLS，aiohttp 负责鉴权、配对和转发。业务会话状态�
 
 | 核心文件 | 主要职责 |
 |---|---|
-| [Link.kt](app/src/main/java/com/lcw/assist/Link.kt) | UI 业务入口、串行状态处理、只读 StateFlow、会话及连接编排 |
-| [SessionDeadlines.kt](app/src/main/java/com/lcw/assist/SessionDeadlines.kt) | 可替换单调时钟与固定超时预算 |
-| [AnnotationState.kt](app/src/main/java/com/lcw/assist/AnnotationState.kt) | 有界笔迹快照、去重、撤销、常驻和过期 |
-| [RelayTransport.kt](app/src/main/java/com/lcw/assist/RelayTransport.kt) / [RelayClient.kt](app/src/main/java/com/lcw/assist/RelayClient.kt) | 可替换传输接口、TLS、HTTP、Socket 与回调调度 |
-| [LinkService.kt](app/src/main/java/com/lcw/assist/LinkService.kt) | 双角色前台服务与通知操作 |
+| [session/AssistLink.kt](app/src/main/java/com/lcw/assist/session/AssistLink.kt) | 会话唯一入口：连接、状态机、媒体与标注编排，暴露只读 StateFlow |
+| [session/SessionModels.kt](app/src/main/java/com/lcw/assist/session/SessionModels.kt) | 会话阶段、连接状态、采集尺寸与标注事件定义 |
+| [session/SessionDeadlines.kt](app/src/main/java/com/lcw/assist/session/SessionDeadlines.kt) | 可替换单调时钟与固定超时预算 |
+| [session/FrameQualityGovernor.kt](app/src/main/java/com/lcw/assist/session/FrameQualityGovernor.kt) | 按画面延迟自动升降画质档位 |
+| [session/AnnotationState.kt](app/src/main/java/com/lcw/assist/session/AnnotationState.kt) | 有界笔迹快照、去重、撤销、常驻和过期 |
+| [session/Perms.kt](app/src/main/java/com/lcw/assist/session/Perms.kt) | 被协助端权限体检快照与设置页跳转 |
+| [session/RtcSession.kt](app/src/main/java/com/lcw/assist/session/RtcSession.kt) | 视频编解码、ICE 选路、数据通道、接收端渲染与统计 |
+| [session/RtcIdentity.kt](app/src/main/java/com/lcw/assist/session/RtcIdentity.kt) | Android KeyStore 设备签名及对端公钥绑定 |
+| [net/RelayTransport.kt](app/src/main/java/com/lcw/assist/net/RelayTransport.kt) / [net/RelayClient.kt](app/src/main/java/com/lcw/assist/net/RelayClient.kt) | 可替换传输接口、TLS、HTTP、Socket 与回调调度 |
+| [net/TurnTunnel.kt](app/src/main/java/com/lcw/assist/net/TurnTunnel.kt) | 本机回环 TURN/TCP 与认证 WSS 隧道 |
+| [net/Proto.kt](app/src/main/java/com/lcw/assist/net/Proto.kt) | 控制通道消息与结束原因常量 |
+| [service/AssistLinkService.kt](app/src/main/java/com/lcw/assist/service/AssistLinkService.kt) | 双角色前台服务与通知操作 |
+| [service/CaptureService.kt](app/src/main/java/com/lcw/assist/service/CaptureService.kt) | 单个虚拟显示、视频输入 Surface、兼容采集与悬浮窗口 |
+| [service/AssistAccessibilityService.kt](app/src/main/java/com/lcw/assist/service/AssistAccessibilityService.kt) | 代操作手势续接与敏感界面拦截 |
 | [CaptureActivity.kt](app/src/main/java/com/lcw/assist/CaptureActivity.kt) | 系统授权跳板与迟到结果校验 |
-| [CaptureService.kt](app/src/main/java/com/lcw/assist/CaptureService.kt) | 单个虚拟显示、视频输入 Surface、兼容采集与悬浮窗口 |
-| [RtcSession.kt](app/src/main/java/com/lcw/assist/RtcSession.kt) | 视频编解码、ICE 选路、数据通道、接收端渲染与统计 |
-| [RtcIdentity.kt](app/src/main/java/com/lcw/assist/RtcIdentity.kt) | Android KeyStore 设备签名及对端公钥绑定 |
-| [TurnTunnel.kt](app/src/main/java/com/lcw/assist/TurnTunnel.kt) | 本机回环 TURN/TCP 与认证 WSS 隧道 |
 | [AssistActivity.kt](app/src/main/java/com/lcw/assist/AssistActivity.kt) | 看屏、可见时解码、内容区手势和工具栏 |
-| [Prefs.kt](app/src/main/java/com/lcw/assist/Prefs.kt) | 身份、令牌、配对与接收配置迁移 |
-| [Logx.kt](app/src/main/java/com/lcw/assist/Logx.kt) | 有界后台日志写入及导出 |
+| [data/Prefs.kt](app/src/main/java/com/lcw/assist/data/Prefs.kt) | 身份、令牌、配对与接收配置迁移 |
+| [data/Config.kt](app/src/main/java/com/lcw/assist/data/Config.kt) | 默认服务器地址与证书公钥指纹 |
+| [util/AppLog.kt](app/src/main/java/com/lcw/assist/util/AppLog.kt) | 有界后台日志写入及导出 |
+| [util/Diagnostics.kt](app/src/main/java/com/lcw/assist/util/Diagnostics.kt) | 排障信息文本，设置页与日志导出共用 |
+| [update/AppUpdates.kt](app/src/main/java/com/lcw/assist/update/AppUpdates.kt) | 应用内更新：检查、下载、校验与安装 |
 
-项目没有引入多模块架构或复杂依赖注入。`Link` 仍是单例门面，设备管理和连接编排仍有部分逻辑集中在其中；后续可继续按职责整理。
+包按职责分层：`data` 本地持久化、`net` 网络边界、`session` 会话状态与媒体、`service` 系统服务、`update` 应用内更新、`util` 通用工具、`ui` Compose 组件与页面；应用入口（`App` 与三个 Activity）留在根包。项目没有引入多模块架构或依赖注入框架，`AssistLink` 仍是单例门面；画质调节、标注状态、超时预算、权限快照和 WebRTC 连接已拆成独立类，设备管理与连接编排仍集中在 `AssistLink` 中。
 
 网络和服务回调统一进入主线程改变业务状态；抓屏、编码、图片解码在工作线程，日志落盘走独立线程。视频回调只保留最新帧，避免慢页面积压。
 
@@ -456,7 +479,7 @@ Windows PowerShell：
 ```powershell
 python -m venv server/.venv
 server/.venv/Scripts/python.exe -m pip install -r server/requirements.lock.txt
-server/.venv/Scripts/python.exe -m unittest discover -s server -p test_relay.py -v
+cd server; .venv/Scripts/python.exe -m unittest tests.test_relay -v
 ```
 
 Linux / macOS：
@@ -464,7 +487,7 @@ Linux / macOS：
 ```bash
 python3 -m venv server/.venv
 server/.venv/bin/python -m pip install -r server/requirements.lock.txt
-server/.venv/bin/python -m unittest discover -s server -p test_relay.py -v
+cd server && .venv/bin/python -m unittest tests.test_relay -v
 ```
 
 测试使用临时数据库和本地实例，不依赖正式 ECS，也不需要修改生产配对关系。慢接收端测试使用受控延迟，不靠公网拥塞碰运气。
@@ -583,7 +606,7 @@ $adb="$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"
 |---|---|
 | 外部入口 | Nginx 443，HTTPS / WSS |
 | 内部中转 | `127.0.0.1:9100` |
-| 程序与数据 | `/opt/assist/relay.py`、`/opt/assist/assist.db` |
+| 程序与数据 | `/opt/assist/relay.py`、`/opt/assist/assist_relay/`、`/opt/assist/assist.db` |
 | 在线更新 | `/opt/assist/updates/`，仅含公开 APK 和 `latest.json` |
 | 独立解释器 | `/opt/assist/venv/bin/python` |
 | Nginx 站点 | `/etc/nginx/conf.d/assist.conf` |

@@ -1,5 +1,7 @@
 package com.lcw.assist
 
+import com.lcw.assist.session.ConnectionState
+import com.lcw.assist.session.Session
 import com.lcw.assist.ui.StatusTone
 import com.lcw.assist.ui.assistanceStatus
 import org.junit.Assert.*

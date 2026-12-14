@@ -18,6 +18,8 @@ sudo install -d -m 700 "$BACKUP"
 for item in /opt/assist/relay.py /opt/assist/requirements.lock.txt /etc/nginx/conf.d/assist.conf /etc/systemd/system/assist-relay.service; do
   if sudo test -f "$item"; then sudo cp -p "$item" "$BACKUP/$(basename "$item")"; fi
 done
+# 实现包整体备份；目录不存在说明是从单文件版本升级，备份为空即可
+if sudo test -d /opt/assist/assist_relay; then sudo cp -rp /opt/assist/assist_relay "$BACKUP/assist_relay"; fi
 if sudo test -f /opt/assist/assist.db; then
   sudo python3 -c 'import sqlite3,sys; src=sqlite3.connect(sys.argv[1]); dst=sqlite3.connect(sys.argv[2]); src.backup(dst); dst.close(); src.close()' /opt/assist/assist.db "$BACKUP/assist.db"
 fi
@@ -30,7 +32,12 @@ sudo install -d -m 755 /opt/assist
 sudo chown admin:admin /opt/assist
 sudo install -m 644 "$SRC/relay.py" /opt/assist/relay.py
 sudo install -m 644 "$SRC/requirements.lock.txt" /opt/assist/requirements.lock.txt
-/opt/assist/venv/bin/python -m py_compile /opt/assist/relay.py && echo "relay.py 语法 OK"
+# 实现包整目录替换：先删旧目录再装，避免上一版残留的模块被新入口误引用
+sudo rm -rf /opt/assist/assist_relay
+sudo cp -rp "$SRC/assist_relay" /opt/assist/assist_relay
+sudo find /opt/assist/assist_relay -name '__pycache__' -type d -prune -exec rm -rf {} +
+sudo chown -R admin:admin /opt/assist/assist_relay
+(cd /opt/assist && /opt/assist/venv/bin/python -m compileall -q relay.py assist_relay) && echo "relay.py + assist_relay 语法 OK"
 
 echo "== 3/6 TLS 证书（自签，SAN=IP:$IP，10 年；已存在则保持不变）"
 sudo install -d /etc/nginx/ssl

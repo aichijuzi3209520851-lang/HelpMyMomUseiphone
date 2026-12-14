@@ -10,20 +10,27 @@
 
 | 位置 | 职责 |
 |---|---|
-| `Link.kt` | 界面业务入口，串行处理会话与网络回调，提供只读 StateFlow，维护连接代际 |
-| `SessionDeadlines.kt` | 可替换单调时钟，固定请求、授权、恢复、暂停预算 |
-| `AnnotationState.kt` | 有界笔迹、序号去重、过期、常驻、清除与指针快照 |
-| `RelayTransport.kt` / `RelayClient.kt` | 可替换传输接口、TLS/HTTP/Socket、主线程回调、控制重连 |
-| `Prefs.kt` | 配对、身份、接收开关及旧数据默认值；已配对禁止直接改身份和地址 |
-| `LinkService.kt` | 被协助方接收待命、帮助方会话前台服务，持续通知与持有连接 |
+| `session/AssistLink.kt` | 会话唯一入口，串行处理会话与网络回调，提供只读 StateFlow，维护连接代际 |
+| `session/SessionModels.kt` | 会话阶段、连接状态、采集尺寸与标注事件定义 |
+| `session/SessionDeadlines.kt` | 可替换单调时钟，固定请求、授权、恢复、暂停预算 |
+| `session/FrameQualityGovernor.kt` | 按画面延迟自动升降画质档位 |
+| `session/AnnotationState.kt` | 有界笔迹、序号去重、过期、常驻、清除与指针快照 |
+| `session/Perms.kt` | 被协助端权限体检快照与设置页跳转 |
+| `session/RtcSession.kt` / `RtcIdentity.kt` | WebRTC 连接与数据通道；KeyStore 设备签名与公钥绑定 |
+| `net/RelayTransport.kt` / `RelayClient.kt` | 可替换传输接口、TLS/HTTP/Socket、主线程回调、控制重连 |
+| `net/TurnTunnel.kt` / `net/Proto.kt` | 本机回环 TURN 隧道；控制通道消息与结束原因常量 |
+| `data/Prefs.kt` / `data/Config.kt` | 配对、身份、接收开关及旧数据默认值；默认服务器与证书指纹 |
+| `service/AssistLinkService.kt` | 被协助方接收待命、帮助方会话前台服务，持续通知与持有连接 |
+| `service/CaptureService.kt` | 独立抓屏线程、单个虚拟显示、RGBA/JPEG、心跳与悬浮窗口 |
+| `service/AssistAccessibilityService.kt` | 代操作手势续接与敏感界面拦截 |
 | `CaptureActivity.kt` | 系统授权跳板，再次核验会话、阶段、期限，丢弃迟到结果 |
-| `CaptureService.kt` | 独立抓屏线程、单个虚拟显示、RGBA/JPEG、心跳与悬浮窗口 |
 | `AssistActivity.kt` | 最新帧可见时解码、内容区标注、工具栏；Activity 退出不结束会话 |
-| `MainActivity.kt` / `SettingsScreen.kt` | 引导、配对、权限、首页、日常设置及诊断，业务命令交给 Link |
-| `Logx.kt` | 有界队列工作线程写日志，最多 400 行，导出附诊断 |
-| `server/relay.py` | 配对与令牌持久化、角色校验、控制转发、隔离视频槽位及后台清理 |
+| `MainActivity.kt` / `ui/SettingsScreen.kt` | 引导、配对、权限、首页、日常设置及诊断，业务命令交给 AssistLink |
+| `util/AppLog.kt` / `util/Diagnostics.kt` | 有界队列工作线程写日志，最多 400 行；排障文本两处共用 |
+| `update/AppUpdates.kt` | 应用内更新：检查、下载、校验与安装 |
+| `server/relay.py` + `server/assist_relay/` | 入口加实现包：配对与令牌持久化、角色校验、控制转发、隔离视频槽位及后台清理 |
 
-`Link` 仍是单例业务门面，未整体重写，也未引入多模块或依赖注入框架。传输、期限和标注已提取为普通类；设备管理与连接编排仍有部分逻辑在 Link 中，是后续可继续整理的结构性工作。
+`AssistLink` 仍是单例业务门面，未整体重写，也未引入多模块或依赖注入框架。画质调节、期限、标注、权限快照和 WebRTC 连接已提取为独立类；设备管理与连接编排仍有部分逻辑在 `AssistLink` 中，是后续可继续整理的结构性工作。
 
 网络及服务事件进入主线程后改变业务状态；抓屏、压紧像素、编码和图片解码在工作线程执行。日志落盘走独立线程。视频接收进入主线程前仅保留最新一帧，后台看屏页面不解码。统计值为会话内统计，结束会清空，应在结束前导出性能样本。
 

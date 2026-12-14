@@ -3,6 +3,9 @@ package com.lcw.assist
 import android.content.Context
 import androidx.core.content.pm.PackageInfoCompat
 import androidx.test.platform.app.InstrumentationRegistry
+import com.lcw.assist.data.Config
+import com.lcw.assist.data.Prefs
+import com.lcw.assist.service.CaptureService
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test

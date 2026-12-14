@@ -1,5 +1,7 @@
 package com.lcw.assist
 
+import com.lcw.assist.session.AnnotationState
+import com.lcw.assist.session.InkPoint
 import org.junit.Assert.*
 import org.junit.Test
 

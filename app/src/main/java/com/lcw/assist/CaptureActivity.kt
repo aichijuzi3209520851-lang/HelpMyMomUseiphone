@@ -7,6 +7,11 @@ import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
+import com.lcw.assist.net.Proto
+import com.lcw.assist.service.CaptureService
+import com.lcw.assist.session.AssistLink
+import com.lcw.assist.session.Session
+import com.lcw.assist.util.AppLog
 
 /**
  * 透明的授权跳板。
@@ -35,14 +40,14 @@ class CaptureActivity : Activity() {
     }
 
     private fun start() {
-        if (consentSid == 0L || consentSid != Link.sid) { finish(); return }
+        if (consentSid == 0L || consentSid != AssistLink.sid) { finish(); return }
         var ok = true
         when (intent?.action) {
-            ACTION_ACCEPT -> Link.accept(intent.getBooleanExtra("control", false))
-            ACTION_RESUME -> ok = Link.tryResume()
+            ACTION_ACCEPT -> AssistLink.accept(intent.getBooleanExtra("control", false))
+            ACTION_RESUME -> ok = AssistLink.tryResume()
         }
         // 请求已超时、被取消或对方不在线时，不再弹系统授权窗
-        if (!ok || Link.session.value != Session.ACCEPTED) {
+        if (!ok || AssistLink.session.value != Session.ACCEPTED) {
             if (!ok) Toast.makeText(this, "请等对方重新发起协助", Toast.LENGTH_SHORT).show()
             finish()
             return
@@ -67,8 +72,8 @@ class CaptureActivity : Activity() {
         try {
             startActivityForResult(i, REQ)
         } catch (e: Exception) {
-            Logx.e("capture", "无法拉起投屏授权", e)
-            Link.captureEnded(Proto.R_ERROR)
+            AppLog.e("capture", "无法拉起投屏授权", e)
+            AssistLink.captureEnded(Proto.R_ERROR)
             finish()
         }
     }
@@ -76,16 +81,16 @@ class CaptureActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode != REQ) return
-        if (!Link.canUseConsent(consentSid)) { finish(); return }
+        if (!AssistLink.canUseConsent(consentSid)) { finish(); return }
         if (resultCode == RESULT_OK && data != null) {
             runCatching { CaptureService.start(this, resultCode, data, consentSid) }
                 .onSuccess {
-                    if (Link.control.value) startActivity(Intent(Intent.ACTION_MAIN)
+                    if (AssistLink.control.value) startActivity(Intent(Intent.ACTION_MAIN)
                         .addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 }
-                .onFailure { Link.endSession(Proto.R_SERVICE) }
+                .onFailure { AssistLink.endSession(Proto.R_SERVICE) }
         } else {
-            Link.captureEnded(Proto.R_DENIED)
+            AssistLink.captureEnded(Proto.R_DENIED)
         }
         finish()
     }

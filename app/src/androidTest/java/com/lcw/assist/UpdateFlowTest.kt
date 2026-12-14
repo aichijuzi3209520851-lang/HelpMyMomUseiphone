@@ -1,15 +1,24 @@
 package com.lcw.assist
 
 import androidx.activity.compose.setContent
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.assertIsDisplayed
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.lcw.assist.service.AssistLinkService
+import com.lcw.assist.session.AssistLink
+import com.lcw.assist.ui.AppUpdateCard
 import com.lcw.assist.ui.AssistTheme
+import com.lcw.assist.update.AppRelease
+import com.lcw.assist.update.UpdateManager
+import com.lcw.assist.update.UpdateSource
+import com.lcw.assist.update.UpdateState
+import com.lcw.assist.update.installIntent
+import com.lcw.assist.update.verifyUpdateApk
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
@@ -34,8 +43,8 @@ class UpdateFlowTest {
 
     @Before fun prepare() {
         main {
-            Link.endSession(); LinkService.stop(context); Link.prefs.clearAll()
-            Link.prefs.host = "127.0.0.1"; Link.prefs.onboarded = true
+            AssistLink.endSession(); AssistLinkService.stop(context); AssistLink.prefs.clearAll()
+            AssistLink.prefs.host = "127.0.0.1"; AssistLink.prefs.onboarded = true
             File(context.cacheDir, "updates/update.apk").delete()
             source = FakeSource()
             manager = UpdateManager(context, source, verify = { file, _ ->
@@ -46,7 +55,7 @@ class UpdateFlowTest {
     @After fun cleanup() {
         main { manager.cancel() }
         scenario?.close()
-        main { Link.endSession(); LinkService.stop(context); Link.prefs.clearAll() }
+        main { AssistLink.endSession(); AssistLinkService.stop(context); AssistLink.prefs.clearAll() }
     }
     private fun waitFor(condition: () -> Boolean) = compose.waitUntil(6000, condition)
     private fun available() {

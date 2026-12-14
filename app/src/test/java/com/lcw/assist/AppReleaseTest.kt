@@ -1,5 +1,6 @@
 package com.lcw.assist
 
+import com.lcw.assist.update.AppRelease
 import org.junit.Assert.assertThrows
 import org.junit.Test
 

@@ -2,22 +2,33 @@ package com.lcw.assist
 
 import android.content.Context
 import android.content.Intent
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performTextInput
-import androidx.compose.ui.test.performTextClearance
-import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onAllNodesWithContentDescription
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextClearance
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
-import androidx.compose.ui.test.assertIsDisplayed
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
-import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.lcw.assist.data.Config
+import com.lcw.assist.data.Prefs
+import com.lcw.assist.net.RelayClient
+import com.lcw.assist.net.RelayTransport
+import com.lcw.assist.service.ActionReceiver
+import com.lcw.assist.service.AssistAccessibilityService
+import com.lcw.assist.service.AssistLinkService
+import com.lcw.assist.service.CaptureService
+import com.lcw.assist.session.AssistLink
+import com.lcw.assist.session.Meta
+import com.lcw.assist.session.Session
 import okhttp3.Request
 import okhttp3.WebSocket
 import okio.ByteString
@@ -42,21 +53,21 @@ class AssistanceFlowTest {
 
     @Before fun prepare() {
         main {
-            Link.setup(context); Link.endSession(); LinkService.stop(context)
-            Link.prefs.clearAll(); Link.prefs.host = "127.0.0.1"
+            AssistLink.setup(context); AssistLink.endSession(); AssistLinkService.stop(context)
+            AssistLink.prefs.clearAll(); AssistLink.prefs.host = "127.0.0.1"
             transport = FakeRelay()
-            Link.useTransport(transport) { now }
+            AssistLink.useTransport(transport) { now }
         }
     }
     @After fun cleanup() {
-        main { Link.endSession(); LinkService.stop(context) }
+        main { AssistLink.endSession(); AssistLinkService.stop(context) }
         scenario?.close()
     }
     private fun launchPaired(role: String = "controller") {
         main {
-            Link.prefs.onboarded = true
-            Link.prefs.savePairing("isolated-test-token", "self", "peer", "Test Phone", role)
-            Link.useTransport(transport) { now }
+            AssistLink.prefs.onboarded = true
+            AssistLink.prefs.savePairing("isolated-test-token", "self", "peer", "Test Phone", role)
+            AssistLink.useTransport(transport) { now }
         }
         scenario = ActivityScenario.launch(MainActivity::class.java)
         main {
@@ -66,32 +77,32 @@ class AssistanceFlowTest {
         }
     }
     private fun request(): Long {
-        main { Link.request() }
-        compose.waitUntil(6000) { Link.session.value == Session.REQUESTED }
-        return Link.sid
+        main { AssistLink.request() }
+        compose.waitUntil(6000) { AssistLink.session.value == Session.REQUESTED }
+        return AssistLink.sid
     }
-    private fun receive(t: String, id: Long = Link.sid, reason: String? = null) {
+    private fun receive(t: String, id: Long = AssistLink.sid, reason: String? = null) {
         main { transport.receive(JSONObject().put("t",t).put("sid",id).apply { if (reason != null) put("reason",reason) }) }
     }
 
     @Test fun secondHelperCanCallAndBusySessionRejectsOthers() {
         launchPaired("helpee")
-        compose.waitUntil(6000) { LinkService.running }
+        compose.waitUntil(6000) { AssistLinkService.running }
         main {
-            val p = Link.prefs
+            val p = AssistLink.prefs
             p.savePairing("second", "self2", "c", "C", "helpee")
             assertEquals(2, Prefs(context).family().size)
-            Link.reconnect()
+            AssistLink.reconnect()
             val first = transport.routes.getValue("isolated-test-token")
             first(JSONObject().put("t","presence").put("online",true).put("protocol",2))
             assertTrue(transport.sent.any { it.optString("t") == "perms" })
             first(JSONObject().put("t","req").put("sid",71))
             assertEquals("peer", p.peerId)
-            assertEquals(Session.REQUESTED, Link.session.value)
+            assertEquals(Session.REQUESTED, AssistLink.session.value)
             transport.routes.getValue("second")(JSONObject().put("t","req").put("sid",72))
-            assertEquals(71L, Link.sid)
+            assertEquals(71L, AssistLink.sid)
             assertEquals("decline", transport.sent.last().getString("t"))
-            Link.endSession()
+            AssistLink.endSession()
             p.removeMember("peer")
             assertEquals("second", Prefs(context).token)
         }
@@ -99,13 +110,13 @@ class AssistanceFlowTest {
 
     @Test fun slowViewerBoundsInFlightFrames() {
         launchPaired("helpee")
-        compose.waitUntil(6000) { LinkService.running }
+        compose.waitUntil(6000) { AssistLinkService.running }
         receive("req", 34)
         main {
-            Link.accept()
-            Link.openVideoSender {}
-            Link.captureStarted(Meta(100,200,100,200))
-            fun frame() = Link.sendFrame(byteArrayOf(1,2,3))
+            AssistLink.accept()
+            AssistLink.openVideoSender {}
+            AssistLink.captureStarted(Meta(100,200,100,200))
+            fun frame() = AssistLink.sendFrame(byteArrayOf(1,2,3))
             fun ack(n: Int) = transport.receive(JSONObject().put("t","ptr").put("sid",34).put("rev",1).put("frameAck",n))
             assertTrue(frame())
             ack(1)
@@ -119,20 +130,20 @@ class AssistanceFlowTest {
     @Test fun controlRequiresGrantAndEndsWithSession() {
         launchPaired(); request(); receive("accept"); receive("ready")
         main {
-            fun meta(grant: String) = transport.receive(JSONObject().put("t","meta").put("sid",Link.sid)
+            fun meta(grant: String) = transport.receive(JSONObject().put("t","meta").put("sid",AssistLink.sid)
                 .put("w",100).put("h",200).put("dw",100).put("dh",200).put("rev",1).put("grant",grant))
             meta("")
             transport.videoBytes(ByteArray(16).apply { this[3] = 1; this[12] = 0xFF.toByte(); this[13] = 0xD8.toByte() })
-            Link.gesture("home")
+            AssistLink.gesture("home")
             assertFalse(transport.sent.any { it.has("action") })
             meta("test-grant")
-            Link.gesture("home")
+            AssistLink.gesture("home")
             assertEquals("home", transport.sent.last().getString("action"))
             meta("")
-            assertFalse(Link.control.value)
+            assertFalse(AssistLink.control.value)
             meta("test-grant")
-            Link.endSession()
-            assertFalse(Link.control.value)
+            AssistLink.endSession()
+            assertFalse(AssistLink.control.value)
         }
     }
 
@@ -149,11 +160,11 @@ class AssistanceFlowTest {
         launchPaired(); val id = request()
         scenario!!.moveToState(Lifecycle.State.CREATED)
         main {
-            assertTrue(LinkService.running); assertEquals(Session.REQUESTED,Link.session.value)
-            ActionReceiver().onReceive(context,Intent().setAction(LinkService.ACT_END).putExtra("sid",id+1))
-            assertEquals(Session.REQUESTED,Link.session.value)
-            ActionReceiver().onReceive(context,Intent().setAction(LinkService.ACT_END).putExtra("sid",id))
-            assertEquals(Session.IDLE,Link.session.value)
+            assertTrue(AssistLinkService.running); assertEquals(Session.REQUESTED,AssistLink.session.value)
+            ActionReceiver().onReceive(context,Intent().setAction(AssistLinkService.ACT_END).putExtra("sid",id+1))
+            assertEquals(Session.REQUESTED,AssistLink.session.value)
+            ActionReceiver().onReceive(context,Intent().setAction(AssistLinkService.ACT_END).putExtra("sid",id))
+            assertEquals(Session.IDLE,AssistLink.session.value)
         }
     }
     @Test fun updateSettingsRemainVisibleAfterActivityRecreation() {
@@ -165,102 +176,102 @@ class AssistanceFlowTest {
     @Test fun helperPrimaryActionStartsRequestAndShowsCancelableWaiting() {
         launchPaired()
         compose.onNodeWithText("开始帮助").assertIsDisplayed().performClick()
-        compose.waitUntil(6000) { Link.session.value == Session.REQUESTED }
+        compose.waitUntil(6000) { AssistLink.session.value == Session.REQUESTED }
         compose.onNodeWithText("等待对方同意").assertIsDisplayed()
         compose.onNodeWithText("取消请求").assertIsDisplayed().performClick()
-        main { assertEquals(Session.IDLE, Link.session.value); assertFalse(LinkService.running) }
+        main { assertEquals(Session.IDLE, AssistLink.session.value); assertFalse(AssistLinkService.running) }
     }
     @Test fun consentTimeoutNotifiesPeerAndRejectsLateGrant() {
         launchPaired(); val id = request(); receive("accept",id)
-        main { assertTrue(Link.canUseConsent(id)); now += 90_000; Link.pollDeadlines()
-            assertEquals(Session.IDLE,Link.session.value); assertFalse(Link.canUseConsent(id))
+        main { assertTrue(AssistLink.canUseConsent(id)); now += 90_000; AssistLink.pollDeadlines()
+            assertEquals(Session.IDLE,AssistLink.session.value); assertFalse(AssistLink.canUseConsent(id))
             assertTrue(transport.sent.any { it.optString("t") == "end" && it.optString("reason") == "consent_timeout" }) }
     }
     @Test fun peerEndWorksForHelperAndIsIdempotent() {
         launchPaired(); val id = request(); receive("end",id)
         val count = transport.sent.size; receive("end",id)
-        main { assertEquals(Session.IDLE,Link.session.value); assertEquals(count,transport.sent.size) }
+        main { assertEquals(Session.IDLE,AssistLink.session.value); assertEquals(count,transport.sent.size) }
     }
     @Test fun requestDeadlineAndDeclineAreDistinct() {
         launchPaired(); val id = request(); receive("decline",id,"declined")
-        main { assertEquals("declined",Link.endedReason.value) }
-        request(); main { now += 60_000; Link.pollDeadlines(); assertEquals("request_timeout",Link.endedReason.value) }
+        main { assertEquals("declined",AssistLink.endedReason.value) }
+        request(); main { now += 60_000; AssistLink.pollDeadlines(); assertEquals("request_timeout",AssistLink.endedReason.value) }
     }
     @Test fun offlineUnpairRetainsCredentialsAndResetDoesNotSucceed() {
         launchPaired(); var done = false
-        main { Link.unpair { done = true } }
-        compose.waitUntil(6000) { transport.unpairs == 1 && !Link.unpairing.value }
-        main { assertFalse(done); assertTrue(Link.prefs.paired); assertTrue(Link.paired.value) }
-        main { Link.reset { done = true } }
-        compose.waitUntil(6000) { transport.unpairs == 2 && !Link.unpairing.value }
-        main { assertFalse(done); assertTrue(Link.prefs.paired) }
+        main { AssistLink.unpair { done = true } }
+        compose.waitUntil(6000) { transport.unpairs == 1 && !AssistLink.unpairing.value }
+        main { assertFalse(done); assertTrue(AssistLink.prefs.paired); assertTrue(AssistLink.paired.value) }
+        main { AssistLink.reset { done = true } }
+        compose.waitUntil(6000) { transport.unpairs == 2 && !AssistLink.unpairing.value }
+        main { assertFalse(done); assertTrue(AssistLink.prefs.paired) }
     }
     @Test fun helpeeRejectsBusyRequestAndHonorsPeerEnd() {
         launchPaired("helpee")
-        compose.waitUntil(6000) { LinkService.running }
+        compose.waitUntil(6000) { AssistLinkService.running }
         receive("req",17); receive("req",18)
-        main { assertEquals(17L,Link.sid); assertEquals(Session.REQUESTED,Link.session.value)
+        main { assertEquals(17L,AssistLink.sid); assertEquals(Session.REQUESTED,AssistLink.session.value)
             assertTrue(transport.sent.any { it.optLong("sid") == 18L && it.optString("reason") == "busy" }) }
         receive("end",17)
-        main { assertEquals(Session.IDLE,Link.session.value); assertTrue(LinkService.running) }
+        main { assertEquals(Session.IDLE,AssistLink.session.value); assertTrue(AssistLinkService.running) }
     }
     @Test fun duplicateRequestDoesNotExtendHelpeeDeadline() {
-        launchPaired("helpee"); compose.waitUntil(6000) { LinkService.running }
+        launchPaired("helpee"); compose.waitUntil(6000) { AssistLinkService.running }
         receive("req",17); main { now += 59_000 }; receive("req",17)
-        main { now += 1000; Link.pollDeadlines(); assertEquals("request_timeout",Link.endedReason.value) }
+        main { now += 1000; AssistLink.pollDeadlines(); assertEquals("request_timeout",AssistLink.endedReason.value) }
         receive("req",17)
-        main { assertEquals(Session.IDLE,Link.session.value) }
+        main { assertEquals(Session.IDLE,AssistLink.session.value) }
     }
     @Test fun expiredRequestRejectsAcceptBeforeNextTimerPoll() {
         launchPaired(); request(); main { now += 60_000 }; receive("accept")
-        main { assertEquals(Session.IDLE,Link.session.value); assertEquals("request_timeout",Link.endedReason.value) }
+        main { assertEquals(Session.IDLE,AssistLink.session.value); assertEquals("request_timeout",AssistLink.endedReason.value) }
     }
     @Test fun serverIdentityRepairsLocalRoleAndLegacyReceiveDefaultsOn() {
         launchPaired()
         main {
             transport.receive(JSONObject().put("t","welcome").put("self",JSONObject().put("role","helpee")))
-            assertEquals("helpee",Link.prefs.role)
+            assertEquals("helpee",AssistLink.prefs.role)
             context.getSharedPreferences("assist",Context.MODE_PRIVATE).edit().remove("receive_enabled").commit()
-            assertTrue(Link.prefs.receiveEnabled)
-            Link.prefs.receiveEnabled = false
+            assertTrue(AssistLink.prefs.receiveEnabled)
+            AssistLink.prefs.receiveEnabled = false
             assertFalse(Prefs(context).receiveEnabled)
-            assertEquals("isolated-test-token",Link.prefs.token)
+            assertEquals("isolated-test-token",AssistLink.prefs.token)
         }
     }
     @Test fun videoRecoveryKeepsOriginalDeadlineAndRejectsOldViewportFrames() {
         launchPaired(); request(); receive("accept"); receive("ready")
         main {
-            transport.receive(JSONObject().put("t","meta").put("sid",Link.sid).put("w",100).put("h",200)
+            transport.receive(JSONObject().put("t","meta").put("sid",AssistLink.sid).put("w",100).put("h",200)
                 .put("dw",100).put("dh",200).put("rev",2).put("frameFloor",10))
             fun frame(no: Int) = ByteArray(16).apply { this[3] = no.toByte(); this[12] = 0xFF.toByte(); this[13] = 0xD8.toByte() }
-            transport.videoBytes(frame(9)); assertNull(Link.frames.value)
-            transport.videoBytes(frame(10)); assertNotNull(Link.frames.value)
-            transport.videoFail("broken"); assertTrue(Link.recovering.value)
-            now += 29_000; transport.videoFail("again"); now += 1000; Link.pollDeadlines()
-            assertEquals("recovery_timeout",Link.endedReason.value)
+            transport.videoBytes(frame(9)); assertNull(AssistLink.frames.value)
+            transport.videoBytes(frame(10)); assertNotNull(AssistLink.frames.value)
+            transport.videoFail("broken"); assertTrue(AssistLink.recovering.value)
+            now += 29_000; transport.videoFail("again"); now += 1000; AssistLink.pollDeadlines()
+            assertEquals("recovery_timeout",AssistLink.endedReason.value)
         }
     }
     @Test fun recoveryDeadlineAndOfflineLocalEnd() {
         launchPaired(); request(); receive("accept")
-        main { transport.fail("offline"); assertTrue(Link.recovering.value); now += 30_000; Link.pollDeadlines()
-            assertEquals("recovery_timeout",Link.endedReason.value); assertEquals(Session.IDLE,Link.session.value) }
+        main { transport.fail("offline"); assertTrue(AssistLink.recovering.value); now += 30_000; AssistLink.pollDeadlines()
+            assertEquals("recovery_timeout",AssistLink.endedReason.value); assertEquals(Session.IDLE,AssistLink.session.value) }
     }
     @Test fun successfulResetClearsRuntimeAndStoredIdentity() {
         launchPaired(); var done = false
-        main { transport.unpairFails = false; Link.reset { done = true } }
+        main { transport.unpairFails = false; AssistLink.reset { done = true } }
         compose.waitUntil(3000) { done }
-        main { assertFalse(Link.prefs.paired); assertFalse(Link.paired.value); assertNull(Link.prefs.role); assertFalse(Link.prefs.onboarded); assertEquals(Session.IDLE,Link.session.value) }
+        main { assertFalse(AssistLink.prefs.paired); assertFalse(AssistLink.paired.value); assertNull(AssistLink.prefs.role); assertFalse(AssistLink.prefs.onboarded); assertEquals(Session.IDLE,AssistLink.session.value) }
     }
     @Test fun repeatedStartAndEndDoesNotAccumulateServices() {
         launchPaired()
-        repeat(10) { val id = request(); main { Link.endSession(); assertEquals(Session.IDLE,Link.session.value); assertFalse(Link.canUseConsent(id)) }
-            compose.waitUntil(3000) { !LinkService.running } }
+        repeat(10) { val id = request(); main { AssistLink.endSession(); assertEquals(Session.IDLE,AssistLink.session.value); assertFalse(AssistLink.canUseConsent(id)) }
+            compose.waitUntil(3000) { !AssistLinkService.running } }
     }
     @Test fun immediateNewRequestWaitsUntilPreviousServiceStops() {
         launchPaired(); val old = request()
-        main { Link.endSession(); Link.request() }
-        compose.waitUntil(6000) { Link.session.value == Session.REQUESTED }
-        main { assertNotEquals(old,Link.sid); assertTrue(LinkService.running) }
+        main { AssistLink.endSession(); AssistLink.request() }
+        compose.waitUntil(6000) { AssistLink.session.value == Session.REQUESTED }
+        main { assertNotEquals(old,AssistLink.sid); assertTrue(AssistLinkService.running) }
     }
     @Test fun liveSheetBlocksInkAndBackKeepsAssistance() {
         launchPaired(); request(); receive("accept"); receive("ready")
@@ -269,7 +280,7 @@ class AssistanceFlowTest {
         val jpeg = java.io.ByteArrayOutputStream().also { bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, it) }.toByteArray()
         bitmap.recycle()
         main {
-            transport.receive(JSONObject().put("t","meta").put("sid",Link.sid).put("w",100).put("h",200)
+            transport.receive(JSONObject().put("t","meta").put("sid",AssistLink.sid).put("w",100).put("h",200)
                 .put("dw",100).put("dh",200).put("rev",1).put("frameFloor",1))
             transport.videoBytes(java.nio.ByteBuffer.allocate(12 + jpeg.size).putInt(1).putLong(System.currentTimeMillis()).put(jpeg).array())
         }
@@ -282,7 +293,7 @@ class AssistanceFlowTest {
         compose.onNodeWithText("协助工具").assertIsDisplayed()
         captureUi("compact-tools")
         compose.onNodeWithText("高清").performScrollTo().performClick()
-        main { assertFalse(Link.qualityAuto.value); assertEquals("good",Link.quality.value)
+        main { assertFalse(AssistLink.qualityAuto.value); assertEquals("good",AssistLink.quality.value)
             assertEquals(inkBefore,transport.sent.count { it.optString("t") == "ink" }) }
         instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
         compose.waitUntil(4000) { compose.onAllNodesWithText("协助工具").fetchSemanticsNodes().isEmpty() }
@@ -292,11 +303,11 @@ class AssistanceFlowTest {
         instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
         compose.waitUntil(4000) { runCatching { compose.onNodeWithContentDescription("全屏查看").assertIsDisplayed() }.isSuccess }
         compose.onNodeWithContentDescription("全屏查看").assertIsDisplayed()
-        main { assertEquals(Session.LIVE,Link.session.value) }
+        main { assertEquals(Session.LIVE,AssistLink.session.value) }
         instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
         compose.waitUntil(4000) { runCatching { compose.onNodeWithText("返回看屏").assertIsDisplayed() }.isSuccess }
         compose.onNodeWithText("返回看屏").assertIsDisplayed()
-        main { assertEquals(Session.LIVE,Link.session.value); assertTrue(LinkService.running) }
+        main { assertEquals(Session.LIVE,AssistLink.session.value); assertTrue(AssistLinkService.running) }
         captureUi("compact-controller")
     }
 
@@ -309,10 +320,10 @@ class AssistanceFlowTest {
         compose.onNodeWithText("解除配对").performScrollTo().performClick()
         // 对话框中同名确认按钮是最后一个节点。
         compose.onAllNodesWithText("解除配对")[compose.onAllNodesWithText("解除配对").fetchSemanticsNodes().lastIndex].performClick()
-        compose.waitUntil(6000) { transport.unpairs == 1 && !Link.unpairing.value }
+        compose.waitUntil(6000) { transport.unpairs == 1 && !AssistLink.unpairing.value }
         compose.onNodeWithText("解除配对 未完成，配对数据已保留，请检查网络后重试。").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("解除配对？").assertDoesNotExist()
-        main { assertTrue(Link.paired.value) }
+        main { assertTrue(AssistLink.paired.value) }
     }
 
     private fun captureUi(name: String) {
@@ -330,10 +341,10 @@ class AssistanceFlowTest {
     @Test fun authorizedSwipeAndTapOpenClockOnApi34Emulator() {
         org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("clockDemo") == "true")
         launchPaired("helpee")
-        compose.waitUntil(120000) { LinkService.running && AssistAccessibilityService.current != null && scenario?.state == Lifecycle.State.RESUMED }
+        compose.waitUntil(120000) { AssistLinkService.running && AssistAccessibilityService.current != null && scenario?.state == Lifecycle.State.RESUMED }
         receive("req", 812)
         compose.onNodeWithText("共享并允许本次操作").performScrollTo().performClick()
-        compose.waitUntil(120000) { Link.session.value == Session.LIVE && transport.videoFrames > 0 }
+        compose.waitUntil(120000) { AssistLink.session.value == Session.LIVE && transport.videoFrames > 0 }
         fun foreground(): String? {
             var pkg: String? = null
             main { pkg = AssistAccessibilityService.current?.rootInActiveWindow?.packageName?.toString() }
@@ -342,7 +353,7 @@ class AssistanceFlowTest {
         fun touch(seq: Int, y: Double, end: Double) = main {
             val grant = transport.sent.last { it.optString("t") == "meta" }.getString("grant")
             assertTrue(grant.isNotEmpty())
-            transport.receive(JSONObject().put("t","ptr").put("sid",812).put("rev",Link.meta.value!!.rev)
+            transport.receive(JSONObject().put("t","ptr").put("sid",812).put("rev",AssistLink.meta.value!!.rev)
                 .put("grant",grant).put("seq",seq).put("action","touch").put("ms",if (y == end) 60 else 350)
                 .put("x",0.5).put("endX",0.5).put("y",y).put("endY",end))
         }
@@ -353,52 +364,52 @@ class AssistanceFlowTest {
         Thread.sleep(1200)
         touch(2,0.19,0.19)
         compose.waitUntil(6000) { foreground() == "com.android.deskclock" }
-        main { Link.revokeControl(); assertFalse(Link.control.value); Link.endSession() }
+        main { AssistLink.revokeControl(); assertFalse(AssistLink.control.value); AssistLink.endSession() }
     }
 
     @Test fun projectionUsesSystemConsentAndSurvivesTenRotations() {
         org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("projection") == "true")
         launchPaired("helpee")
         main { assertTrue(android.provider.Settings.canDrawOverlays(context)) }
-        compose.waitUntil(6000) { LinkService.running }
+        compose.waitUntil(6000) { AssistLinkService.running }
         receive("req",17)
         compose.onNodeWithText("同意共享屏幕").performClick()
         // 系统授权由系统界面完成；测试从不使用 appops 或伪造授权结果。
-        compose.waitUntil(120_000) { Link.session.value == Session.LIVE }
+        compose.waitUntil(120_000) { AssistLink.session.value == Session.LIVE }
         compose.waitUntil(10000) { transport.videoFrames > 0 }
         for ((tier, edge) in listOf("bad" to 640, "mid" to 880, "good" to 1180)) {
             val before = transport.videoFrames
             main { transport.receive(JSONObject().put("t","quality").put("sid",17).put("tier",tier)) }
-            compose.waitUntil(6000) { Link.meta.value?.let { maxOf(it.w,it.h) == edge } == true && transport.videoFrames > before }
+            compose.waitUntil(6000) { AssistLink.meta.value?.let { maxOf(it.w,it.h) == edge } == true && transport.videoFrames > before }
         }
         val count = transport.videoFrames
         for (i in 0 until 10) {
             scenario!!.onActivity { it.requestedOrientation = if (i%2 == 0) android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
             Thread.sleep(700)
-            main { assertEquals(Session.LIVE,Link.session.value) }
+            main { assertEquals(Session.LIVE,AssistLink.session.value) }
         }
         compose.waitUntil(10000) { transport.videoFrames > count }
         main {
-            transport.receive(JSONObject().put("t","ink").put("sid",17).put("rev",Link.meta.value!!.rev)
+            transport.receive(JSONObject().put("t","ink").put("sid",17).put("rev",AssistLink.meta.value!!.rev)
                 .put("id",1).put("seq",0).put("tool","pen").put("color","red").put("final",true)
                 .put("pts",org.json.JSONArray(listOf(0.1,0.1,0.8,0.8))))
-            assertEquals(1,Link.annotations.value.strokes.size)
+            assertEquals(1,AssistLink.annotations.value.strokes.size)
         }
-        main { Link.endSession(); assertFalse(CaptureService.active); assertTrue(Link.annotations.value.strokes.isEmpty()) }
+        main { AssistLink.endSession(); assertFalse(CaptureService.active); assertTrue(AssistLink.annotations.value.strokes.isEmpty()) }
     }
     @Test fun roleAndServerCannotChangeWhilePaired() {
         launchPaired()
-        main { Link.prefs.role = "helpee"; assertEquals("controller",Link.prefs.role); Link.prefs.host = "other.invalid"; assertEquals("127.0.0.1",Link.prefs.host) }
+        main { AssistLink.prefs.role = "helpee"; assertEquals("controller",AssistLink.prefs.role); AssistLink.prefs.host = "other.invalid"; assertEquals("127.0.0.1",AssistLink.prefs.host) }
         compose.onNodeWithContentDescription("设置").performClick()
         compose.onNodeWithText("解除配对后可改", substring = true).assertExists()
     }
     @Test fun staleControlCallbacksDoNotMutateNewConnection() {
         launchPaired(); val old = transport.receive
-        main { Link.reconnect(); old(JSONObject().put("t","unpaired")); assertTrue(Link.paired.value) }
+        main { AssistLink.reconnect(); old(JSONObject().put("t","unpaired")); assertTrue(AssistLink.paired.value) }
     }
 
     private fun openUnpairedServerSettings() {
-        main { Link.prefs.onboarded = true; Link.prefs.role = "controller" }
+        main { AssistLink.prefs.onboarded = true; AssistLink.prefs.role = "controller" }
         scenario = ActivityScenario.launch(MainActivity::class.java)
         compose.onNodeWithContentDescription("设置").performClick()
     }
@@ -412,7 +423,7 @@ class AssistanceFlowTest {
         main {
             assertEquals(1, transport.serverChecks)
             assertEquals(0, transport.controlConnections)
-            assertFalse(Link.paired.value); assertFalse(Link.connected.value)
+            assertFalse(AssistLink.paired.value); assertFalse(AssistLink.connected.value)
         }
     }
 
@@ -432,7 +443,7 @@ class AssistanceFlowTest {
         compose.onNodeWithText("保存地址").performScrollTo().performClick()
         compose.onNodeWithText("服务器可用，返回首页完成配对").assertDoesNotExist()
         main {
-            assertEquals("test.invalid", Link.prefs.host)
+            assertEquals("test.invalid", AssistLink.prefs.host)
             assertEquals(2, transport.serverChecks)
             assertEquals(0, transport.controlConnections)
         }
@@ -441,21 +452,21 @@ class AssistanceFlowTest {
     @Test fun publicServerHealthWorksBeforePairing() {
         org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("servercheck") == "true")
         main {
-            Link.prefs.host = Config.DEFAULT_HOST
-            Link.prefs.port = Config.DEFAULT_PORT
-            Link.useTransport(RelayClient(Link.prefs)) { now }
+            AssistLink.prefs.host = Config.DEFAULT_HOST
+            AssistLink.prefs.port = Config.DEFAULT_PORT
+            AssistLink.useTransport(RelayClient(AssistLink.prefs)) { now }
         }
-        kotlinx.coroutines.runBlocking { Link.checkServer() }
-        main { assertFalse(Link.prefs.paired); assertFalse(Link.connected.value) }
+        kotlinx.coroutines.runBlocking { AssistLink.checkServer() }
+        main { assertFalse(AssistLink.prefs.paired); assertFalse(AssistLink.connected.value) }
     }
 
     @Test fun helpeeCanTestServerBeforePairing() {
-        main { Link.prefs.onboarded = true; Link.prefs.role = "helpee" }
+        main { AssistLink.prefs.onboarded = true; AssistLink.prefs.role = "helpee" }
         scenario = ActivityScenario.launch(MainActivity::class.java)
         compose.onNodeWithContentDescription("设置").performClick()
         compose.onNodeWithText("测试服务器连接").assertIsDisplayed().performClick()
         compose.waitUntil(3000) { transport.serverChecks == 1 }
-        main { assertFalse(Link.paired.value); assertEquals(0, transport.controlConnections) }
+        main { assertFalse(AssistLink.paired.value); assertEquals(0, transport.controlConnections) }
     }
 
     @Test fun pairedHelperCanTestServerWithoutRestartingActiveRequest() {
@@ -465,8 +476,8 @@ class AssistanceFlowTest {
         compose.onNodeWithText("测试服务器连接").assertIsDisplayed().performClick()
         compose.waitUntil(3000) { runCatching { compose.onNodeWithText("服务器连接正常").assertExists() }.isSuccess }
         main {
-            assertEquals(id, Link.sid); assertEquals(Session.REQUESTED, Link.session.value)
-            assertTrue(Link.connected.value); assertTrue(LinkService.running)
+            assertEquals(id, AssistLink.sid); assertEquals(Session.REQUESTED, AssistLink.session.value)
+            assertTrue(AssistLink.connected.value); assertTrue(AssistLinkService.running)
             assertEquals(connections, transport.controlConnections)
         }
     }
@@ -487,12 +498,12 @@ class AssistanceFlowTest {
 
     @Test fun builtInPortCannotBeSavedAs433() {
         main {
-            Link.prefs.host = Config.DEFAULT_HOST; Link.prefs.port = 433
-            assertEquals(443, Link.prefs.port)
-            Link.prefs.host = "custom.invalid"; Link.prefs.port = 8443
-            assertEquals(8443, Link.prefs.port)
-            Link.prefs.host = Config.DEFAULT_HOST
-            assertEquals(443, Link.prefs.port)
+            AssistLink.prefs.host = Config.DEFAULT_HOST; AssistLink.prefs.port = 433
+            assertEquals(443, AssistLink.prefs.port)
+            AssistLink.prefs.host = "custom.invalid"; AssistLink.prefs.port = 8443
+            assertEquals(8443, AssistLink.prefs.port)
+            AssistLink.prefs.host = Config.DEFAULT_HOST
+            assertEquals(443, AssistLink.prefs.port)
         }
     }
 
@@ -506,13 +517,13 @@ class AssistanceFlowTest {
             context.getSharedPreferences("assist", Context.MODE_PRIVATE).edit()
                 .putString("host", Config.DEFAULT_HOST).putInt("port", 433).commit()
             assertEquals(443, Prefs(context).port)
-            Link.useTransport(RelayClient(Link.prefs)) { now }
-            cancel = Link.pair({ value, seconds -> code.set(value); ttl.set(seconds) }, {}, { error.set(it) })
+            AssistLink.useTransport(RelayClient(AssistLink.prefs)) { now }
+            cancel = AssistLink.pair({ value, seconds -> code.set(value); ttl.set(seconds) }, {}, { error.set(it) })
         }
         try {
             compose.waitUntil(15000) { code.get() != null || error.get() != null }
             assertNull(error.get()); assertTrue(code.get().matches(Regex("[0-9]{6}"))); assertTrue(ttl.get() > 0)
-            main { assertFalse(Link.prefs.paired) }
+            main { assertFalse(AssistLink.prefs.paired) }
         } finally { main { cancel() } }
     }
 
