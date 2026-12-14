@@ -214,7 +214,7 @@ fun GlyphButton(kind: Glyph, label: String, onClick: () -> Unit) {
 }
 
 @Composable
-fun PeerHeader(name: String, controller: Boolean) {
+fun PeerHeader(name: String, controller: Boolean, trailing: (@Composable () -> Unit)? = null) {
     Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         GlyphBadge(Glyph.Person, Ui.Secondary, box = 48.dp, icon = 28.dp)
@@ -222,6 +222,7 @@ fun PeerHeader(name: String, controller: Boolean) {
             Text(name, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Ui.TextPrimary)
             Text(if (controller) "我要帮助的家人" else "可以帮助我的家人", fontSize = 14.sp, color = Ui.TextSecondary)
         }
+        if (trailing != null) trailing()
     }
 }
 
@@ -278,7 +279,8 @@ fun AssistCard(
     var m = modifier.fillMaxWidth().clip(Ui.CardShape)
     if (onClick != null) m = m.clickable(onClick = onClick)
     Column(
-        m.background(container).border(1.dp, borderColor, Ui.CardShape).padding(padding),
+        m.background(container).border(1.dp, borderColor, Ui.CardShape)
+            .latticeCorners().padding(padding),
         content = content,
     )
 }
@@ -419,10 +421,20 @@ fun ActionButton(
         }
     }
     if (outlined) OutlinedButton(onClick, modifier.heightIn(min = 56.dp), enabled = enabled,
-        shape = Ui.ChipShape, interactionSource = interaction) { text() }
+        shape = Ui.ChipShape, interactionSource = interaction,
+        colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = Ui.OxbloodDeep.copy(alpha = 0.72f),
+            contentColor = Ui.Rice,
+            disabledContainerColor = Ui.OxbloodDeep.copy(alpha = 0.45f),
+            disabledContentColor = Ui.TextTertiary,
+        )) { text() }
     else Button(onClick, modifier.heightIn(min = 56.dp), enabled = enabled,
         shape = Ui.ChipShape, interactionSource = interaction,
-        colors = ButtonDefaults.buttonColors(containerColor = if (danger) Ui.Red else Ui.PrimaryDark)) { text() }
+        colors = ButtonDefaults.buttonColors(
+            containerColor = if (danger) Ui.Red else Ui.PrimaryDark,
+            disabledContainerColor = Ui.Card,
+            disabledContentColor = Ui.TextTertiary,
+        )) { text() }
 }
 
 @Composable
@@ -430,7 +442,7 @@ fun StatusCard(status: AssistanceStatus, modifier: Modifier = Modifier) {
     val target = when (status.tone) {
         StatusTone.Ready -> Ui.GreenText
         StatusTone.Waiting -> Ui.Secondary
-        StatusTone.Attention -> Color(0xFF805900)
+        StatusTone.Attention -> Ui.Amber
         StatusTone.Sharing -> Ui.Red
     }
     val tint by animateColorAsState(target, tween(220), label = "statusColor")
@@ -438,7 +450,7 @@ fun StatusCard(status: AssistanceStatus, modifier: Modifier = Modifier) {
         StatusTone.Ready -> Ui.GreenBg
         StatusTone.Sharing -> Ui.RedBg
         StatusTone.Attention -> Ui.AmberBg
-        StatusTone.Waiting -> Color(0xFFEDF2F6)
+        StatusTone.Waiting -> Ui.Card
     }) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             SpringFeedback(status.tone) {
@@ -600,14 +612,14 @@ fun NoticeBar(
     }
     val fg = when (tone) {
         Tone.Info -> Ui.Secondary
-        Tone.Warn -> Color(0xFF8A6200)
+        Tone.Warn -> Ui.GoldLite
         Tone.Danger -> Ui.Red
         Tone.Ok -> Ui.Green
     }
     Row(
         modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(Ui.ChipShape)
             .background(bg)
             .padding(horizontal = 14.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,

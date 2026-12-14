@@ -27,7 +27,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.Typography
-import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -44,54 +44,76 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * 设计令牌。暖色背景 + 珊瑚主色（"帮助"的温度），深色坞用于看屏界面。
+ * 设计令牌：春节「剪春」视觉主题（朱砂 / 赤金 / 宣纸米 / 陈酱红）。
+ *
+ * 只改颜色与形状，不改任何功能文案、字号与交互；字号层级沿用原值，
+ * 保证 320dp 窄屏 + 大字体下的既有适配（FlowRow / maxLines=1）不受影响。
  */
 object Ui {
-    val Primary = Color(0xFFE4572E)       // 珊瑚橙：主行动色
-    val PrimaryDark = Color(0xFFC2431F)
-    val PrimaryBg = Color(0xFFFCE9E1)
-    val Secondary = Color(0xFF33506B)     // 石板蓝：信息色
+    // 主题色
+    val Cinnabar = Color(0xFFB4231F)      // 朱砂：印章
+    val Vermilion = Color(0xFFD2402E)     // 银朱：强调
+    val Oxblood = Color(0xFF5C1416)       // 酱红：底色
+    val OxbloodDeep = Color(0xFF3C0E10)   // 陈酱：幕布
+    val Gold = Color(0xFFD9A94A)          // 赤金：描边
+    val GoldLite = Color(0xFFF0D69A)      // 淡金：高光
+    val Rice = Color(0xFFF6E8CE)          // 宣纸米：正文
+    val Ink = Color(0xFF2A1412)           // 暖墨
 
+    // 兼容既有引用：主色映射到朱砂系
+    val Primary = Vermilion
+    val PrimaryDark = Cinnabar
+    val PrimaryBg = Color(0xFF3C0E10)
+    val Secondary = Gold
+
+    // 笔迹颜色画在对方屏幕画面上，不随主题变化
     val InkRed = Color(0xFFE53935)
     val InkYellow = Color(0xFFFFC400)
 
-    val Green = Color(0xFF2F9E6E)
-    val GreenBg = Color(0xFFE3F3EB)
-    val Amber = Color(0xFFD69A00)
-    val AmberBg = Color(0xFFFBF0D9)
-    val Red = Color(0xFFBD3434)
-    val RedBg = Color(0xFFFBE9E7)
+    // 状态色：保持「绿=正常、橙=注意、红=警示」的语义，只做深底可读化
+    val Green = Color(0xFF5FB894)
+    val GreenBg = Color(0x2A5FB894)
+    val GreenText = Color(0xFF9BE0BE)
+    val Amber = Color(0xFFE0A93B)
+    val AmberBg = Color(0x2AE0A93B)
+    val Red = Color(0xFFE05A48)
+    val RedBg = Color(0x2AE05A48)
 
-    val Bg = Color(0xFFFAF7F2)
-    val Card = Color(0xFFFFFFFF)
-    val Border = Color(0xFFEDE6DC)
-    val TextPrimary = Color(0xFF23201C)
-    val TextSecondary = Color(0xFF6E675E)
-    val TextTertiary = Color(0xFF70675F)
-    val GreenText = Color(0xFF176644)
+    val Bg = Oxblood
+    val Card = Color(0xFF4A1013)
+    val Border = Color(0x55D9A94A)
+    val TextPrimary = Rice
+    val TextSecondary = Color(0xFFD9C49A)
+    val TextTertiary = Color(0xFFC4A878)
 
     // 看屏界面（深色）
-    val LiveBg = Color(0xFF101114)
-    val Dock = Color(0xF224262C)
-    val DockChip = Color(0xFF383C44)
+    val LiveBg = OxbloodDeep
+    val Dock = Color(0xF22A0A0C)
+    val DockChip = Color(0xFF4A1013)
 
-    val CardShape = RoundedCornerShape(20.dp)
-    val ChipShape = RoundedCornerShape(14.dp)
+    // 朱印与窗格用方角，不再是通用圆角卡片
+    val CardShape = RoundedCornerShape(4.dp)
+    val ChipShape = RoundedCornerShape(4.dp)
 }
 
 @Composable
-fun AssistTheme(content: @Composable () -> Unit) {
+fun AssistTheme(
+    backdrop: FestiveBackdropKind = FestiveBackdropKind.Main,
+    content: @Composable () -> Unit,
+) {
     MaterialTheme(
-        colorScheme = lightColorScheme(
-            primary = Ui.PrimaryDark,
-            onPrimary = Color.White,
-            secondary = Ui.Secondary,
-            onSecondary = Color.White,
-            background = Ui.Bg,
-            onBackground = Ui.TextPrimary,
+        colorScheme = darkColorScheme(
+            primary = Ui.Vermilion,
+            onPrimary = Ui.Rice,
+            secondary = Ui.Gold,
+            onSecondary = Ui.OxbloodDeep,
+            background = Ui.Oxblood,
+            onBackground = Ui.Rice,
             surface = Ui.Card,
-            onSurface = Ui.TextPrimary,
+            onSurface = Ui.Rice,
+            outline = Ui.Gold,
             error = Ui.Red,
+            onError = Ui.Rice,
         ),
         typography = Typography(
             bodyLarge = TextStyle(fontSize = 18.sp, lineHeight = 27.sp),
@@ -99,8 +121,12 @@ fun AssistTheme(content: @Composable () -> Unit) {
             bodySmall = TextStyle(fontSize = 14.sp, lineHeight = 21.sp),
             labelLarge = TextStyle(fontSize = 20.sp, fontWeight = FontWeight.Medium),
         ),
-        content = content,
-    )
+    ) {
+        Box(Modifier.fillMaxSize()) {
+            FestiveBackdrop(backdrop)
+            content()
+        }
+    }
 }
 
 /** 状态圆点：绿 = 正常，橙 = 需要注意。 */
@@ -130,7 +156,7 @@ fun StatusPill(text: String, ok: Boolean, modifier: Modifier = Modifier) {
             text,
             fontSize = 14.sp,
             fontWeight = FontWeight.Medium,
-            color = if (ok) Ui.GreenText else Color(0xFF805900),
+            color = if (ok) Ui.GreenText else Ui.Amber,
         )
     }
 }

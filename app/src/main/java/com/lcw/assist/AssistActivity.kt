@@ -67,6 +67,7 @@ import com.lcw.assist.session.RtcEngine
 import com.lcw.assist.session.Session
 import com.lcw.assist.ui.AssistDialog
 import com.lcw.assist.ui.AssistTheme
+import com.lcw.assist.ui.FestiveBackdropKind
 import com.lcw.assist.ui.PriorityToolbar
 import com.lcw.assist.ui.ToolOptions
 import com.lcw.assist.ui.Ui
@@ -88,7 +89,7 @@ class AssistActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
-        setContent { AssistTheme { LiveScreen { finish() } } }
+        setContent { AssistTheme(FestiveBackdropKind.Stage) { LiveScreen { finish() } } }
     }
 
     override fun onStart() {
@@ -204,7 +205,7 @@ fun LiveScreen(onEnd: () -> Unit) {
     val imageSize = videoSize ?: bitmap?.let { it.width to it.height }
     val readyToDraw = visible && !recovering && session == Session.LIVE && imageSize != null && meta != null && meta!!.h > 0 &&
         abs(imageSize.first.toFloat() / imageSize.second - meta!!.w.toFloat() / meta!!.h) < 0.03f
-    Column(Modifier.fillMaxSize().background(Ui.LiveBg).systemBarsPadding()) {
+    Column(Modifier.fillMaxSize().systemBarsPadding()) {
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(when { recovering -> "画面已暂停，正在重连"; session == Session.PAUSED -> "对方共享已暂停"; imageSize == null -> route.ifEmpty { "等待画面" }; rtc != null -> if (operating) "$route · 操作" else "$route · 标注"; age > 450 -> "网络较慢"; operating -> "兼容模式 · 操作"; else -> "兼容模式 · 标注" }, color = Color.White, fontSize = 16.sp)

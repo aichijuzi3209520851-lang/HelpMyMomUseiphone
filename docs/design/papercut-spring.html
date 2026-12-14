@@ -1,0 +1,801 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>剪春 · 窗格剪纸叙事界面</title>
+<style>
+/* ============ 设计令牌 ============ */
+:root{
+  --cinnabar:#B4231F;      /* 朱砂 · 印章 */
+  --vermilion:#D2402E;     /* 银朱 · 强调 */
+  --oxblood:#5C1416;       /* 酱红 · 深底 */
+  --oxblood-deep:#3C0E10;  /* 陈酱 · 幕布 */
+  --gold:#D9A94A;          /* 赤金 · 描边 */
+  --gold-lite:#F0D69A;     /* 淡金 · 高光 */
+  --rice:#F6E8CE;          /* 宣纸米 · 正文 */
+  --ink:#2A1412;           /* 暖墨 */
+  --paper:"Songti SC","STSong","SimSun","Noto Serif CJK SC",serif;
+  --body:"PingFang SC","Microsoft YaHei","Hiragino Sans GB",sans-serif;
+  --scale:1;
+  --ease:cubic-bezier(.22,1,.36,1);
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;min-height:100%}
+body{
+  background:
+    radial-gradient(circle at 50% -10%, rgba(217,169,74,.13), transparent 55%),
+    radial-gradient(circle at 12% 90%, rgba(180,35,31,.18), transparent 45%),
+    #1A1012;
+  color:var(--rice);font-family:var(--body);
+  -webkit-font-smoothing:antialiased;
+  overflow-x:hidden;
+}
+body::before{
+  content:"";position:fixed;inset:0;pointer-events:none;z-index:0;opacity:.5;
+  background-image:
+    repeating-linear-gradient(0deg,transparent 0 3px,rgba(240,214,154,.022) 3px 4px),
+    repeating-linear-gradient(90deg,transparent 0 3px,rgba(240,214,154,.018) 3px 4px);
+}
+button{font-family:inherit;cursor:pointer;color:inherit}
+button:focus-visible,input:focus-visible,[tabindex]:focus-visible{
+  outline:2px solid var(--gold-lite);outline-offset:3px;
+}
+/* 金箔碎屑 */
+.foil{position:fixed;inset:0;pointer-events:none;z-index:1;overflow:hidden}
+.foil i{
+  position:absolute;top:-24px;width:5px;height:5px;border-radius:50%;
+  background:var(--gold-lite);opacity:.42;
+  animation:fall linear infinite;
+}
+@keyframes fall{to{transform:translate3d(24px,105vh,0) rotate(240deg);opacity:0}}
+
+/* ============ 顶栏 ============ */
+.topbar{
+  position:relative;z-index:3;display:flex;align-items:center;justify-content:space-between;
+  gap:16px;padding:18px clamp(20px,4vw,56px) 8px;
+}
+.brand{display:flex;align-items:baseline;gap:12px}
+.brand strong{font-family:var(--paper);font-size:26px;letter-spacing:.24em;color:var(--gold-lite);font-weight:700;white-space:nowrap}
+.brand span{font-size:10px;letter-spacing:.32em;color:rgba(240,214,154,.62);text-transform:uppercase}
+.topmeta{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:flex-end}
+.chip{
+  font-size:11px;letter-spacing:.1em;padding:6px 11px;
+  border:1px solid rgba(217,169,74,.35);color:rgba(240,214,154,.85);
+  background:rgba(92,20,22,.4);border-radius:2px;
+}
+.toggle{
+  font-size:12px;padding:7px 13px;border:1px solid rgba(217,169,74,.5);
+  background:transparent;color:var(--gold-lite);border-radius:2px;letter-spacing:.08em;
+}
+.toggle[aria-pressed="true"]{background:var(--cinnabar);border-color:var(--gold);color:#FFF3DC}
+
+/* ============ 画廊：一对春联 + 手机 ============ */
+.gallery{
+  position:relative;z-index:2;
+  display:grid;grid-template-columns:minmax(48px,1fr) auto minmax(48px,1fr);
+  align-items:center;justify-items:center;gap:clamp(10px,3vw,46px);
+  padding:10px clamp(16px,3vw,48px) 4px;
+}
+.couplet{
+  writing-mode:vertical-rl;text-orientation:upright;
+  font-family:var(--paper);font-size:clamp(13px,1.15vw,17px);
+  letter-spacing:.34em;line-height:1.9;
+  padding:22px 10px;color:var(--gold-lite);
+  background:linear-gradient(180deg,rgba(180,35,31,.86),rgba(122,22,22,.86));
+  border:1px solid var(--gold);
+  box-shadow:inset 0 0 0 4px rgba(92,20,22,.75),0 12px 34px rgba(0,0,0,.36);
+  border-radius:3px;max-height:640px;
+}
+.couplet::first-letter{font-size:1.5em}
+.couplet small{
+  font-family:var(--body);font-size:9px;letter-spacing:.2em;color:rgba(240,214,154,.6);
+  writing-mode:vertical-rl;margin-inline-start:8px;
+}
+.device-wrap{display:flex;flex-direction:column;align-items:center;gap:10px}
+.device{
+  position:relative;width:390px;height:844px;
+  border-radius:38px;overflow:hidden;isolation:isolate;
+  border:2px solid var(--gold);
+  box-shadow:0 0 0 7px #2A1412,0 0 0 8px rgba(217,169,74,.42),0 30px 70px rgba(0,0,0,.62);
+  background:var(--oxblood-deep);
+}
+.paper-bg{
+  position:absolute;inset:0;z-index:0;
+  background-size:cover;background-position:center;
+  transition:opacity .32s var(--ease);
+}
+.grain{
+  position:absolute;inset:0;z-index:1;pointer-events:none;
+  background:linear-gradient(180deg,rgba(30,6,8,.28),transparent 24%,transparent 72%,rgba(30,6,8,.5));
+}
+.statusbar{
+  position:absolute;z-index:5;top:0;left:0;right:0;height:44px;
+  display:flex;align-items:center;justify-content:space-between;
+  padding:0 22px;font-size:12px;letter-spacing:.08em;color:rgba(246,232,206,.9);
+}
+.statusbar .sig{display:flex;align-items:center;gap:6px}
+.statusbar .sig svg{width:15px;height:15px;fill:currentColor}
+.notch{
+  position:absolute;z-index:6;top:8px;left:50%;transform:translateX(-50%);
+  width:104px;height:25px;border-radius:0 0 16px 16px;background:rgba(28,8,9,.82);
+  border:1px solid rgba(217,169,74,.28);border-top:0;
+}
+.homebar{
+  position:absolute;z-index:6;bottom:9px;left:50%;transform:translateX(-50%);
+  width:120px;height:4px;border-radius:4px;background:rgba(246,232,206,.55);
+}
+.screen{position:absolute;z-index:3;inset:44px 0 0;overflow:hidden}
+/* 纸幕：压暗生成背景的上下窗棂纹，保证文字对比度，中间留白保持通透 */
+.screen::before{
+  content:"";position:absolute;inset:0;z-index:0;pointer-events:none;
+  background:linear-gradient(180deg,
+    rgba(44,9,11,.74) 0%,rgba(44,9,11,.2) 15%,rgba(44,9,11,0) 29%,
+    rgba(44,9,11,0) 71%,rgba(44,9,11,.42) 85%,rgba(44,9,11,.8) 100%);
+}
+.screen.shade-cover::before{
+  background:linear-gradient(180deg,rgba(50,10,12,.6) 0%,rgba(50,10,12,.5) 48%,rgba(50,10,12,.74) 100%);
+}
+.sheet{
+  position:absolute;z-index:1;inset:0;padding:20px 24px 30px;
+  display:flex;flex-direction:column;
+  transform-origin:50% 0;
+  overflow-y:auto;overflow-x:hidden;scrollbar-width:none;
+}
+.sheet::-webkit-scrollbar{display:none}
+.elder-mode .sheet{padding:14px 18px 22px}
+.elder-mode .screen-title{margin-bottom:4px}
+.elder-mode .screen-sub{margin-bottom:12px}
+.elder-mode .spacer{flex:0 0 8px}
+.sheet.reveal{animation:reveal .46s var(--ease) both}
+@keyframes reveal{
+  0%{opacity:0;transform:rotateX(-24deg) translateY(-14px);clip-path:inset(0 0 100% 0)}
+  60%{opacity:1}
+  100%{opacity:1;transform:none;clip-path:inset(0 0 0 0)}
+}
+.devicecap{font-size:11px;letter-spacing:.22em;color:rgba(240,214,154,.5)}
+
+/* ============ 印章导航 ============ */
+.sealnav{
+  position:relative;z-index:3;display:flex;gap:10px;justify-content:center;
+  flex-wrap:wrap;padding:16px 20px 6px;
+}
+.seal{
+  width:62px;height:62px;border-radius:5px;
+  border:1px solid rgba(217,169,74,.55);
+  background:linear-gradient(150deg,#8E1C1A,#6B1416);
+  color:rgba(246,232,206,.78);
+  font-family:var(--paper);font-size:17px;font-weight:700;letter-spacing:0;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1.08;
+  box-shadow:inset 0 0 0 3px rgba(140,26,24,.9),inset 0 0 0 4px rgba(217,169,74,.28);
+  transition:transform .25s var(--ease),background .25s,color .25s;
+}
+.seal span{display:block}
+.seal:hover{transform:translateY(-3px)}
+.seal[aria-current="true"]{
+  background:linear-gradient(150deg,var(--vermilion),var(--cinnabar));
+  color:#FFF4DE;border-color:var(--gold-lite);
+  box-shadow:inset 0 0 0 3px rgba(255,244,222,.24),0 6px 18px rgba(180,35,31,.4);
+}
+.demo-bar{
+  position:relative;z-index:3;display:flex;gap:14px;align-items:center;justify-content:center;
+  flex-wrap:wrap;padding:4px 20px 0;font-size:11px;color:rgba(240,214,154,.7);letter-spacing:.06em;
+}
+.demo-bar button{
+  border:1px solid rgba(217,169,74,.45);background:rgba(92,20,22,.6);
+  color:var(--gold-lite);border-radius:2px;padding:5px 11px;font-size:11px;
+}
+.demo-bar button:hover{background:var(--cinnabar)}
+.demo-bar .tag{border:1px dashed rgba(217,169,74,.35);padding:4px 9px;border-radius:2px}
+.foot{
+  position:relative;z-index:3;text-align:center;
+  font-size:12px;color:rgba(240,214,154,.66);letter-spacing:.06em;
+  padding:8px 20px 26px;line-height:1.9;
+}
+.foot b{color:var(--gold-lite);font-weight:600}
+
+/* ============ 原创组件：朱印 / 红包 / 窗格 / 灯笼 / 剪纸 ============ */
+.seal-btn{
+  border:1px solid var(--gold);border-radius:5px;
+  background:linear-gradient(155deg,var(--vermilion),var(--cinnabar));
+  color:#FFF4DE;font-family:var(--paper);font-size:calc(17px*var(--scale));
+  font-weight:700;letter-spacing:.28em;padding:14px 22px;
+  box-shadow:inset 0 0 0 3px rgba(255,244,222,.24),0 6px 16px rgba(30,6,8,.4);
+  transition:transform .2s var(--ease),box-shadow .2s;
+}
+.seal-btn:hover{transform:translateY(-2px);box-shadow:inset 0 0 0 3px rgba(255,244,222,.35),0 10px 22px rgba(30,6,8,.5)}
+.seal-btn:active{transform:translateY(2px) scale(.985)}
+.seal-btn.ghost{background:rgba(92,20,22,.72);color:var(--gold-lite)}
+.envelope{
+  position:relative;border:1px solid var(--gold);border-radius:4px 4px 7px 7px;
+  background:linear-gradient(160deg,#C62C23,#9C1B1B);
+  color:#FFF4DE;font-family:var(--paper);font-weight:700;
+  font-size:calc(19px*var(--scale));letter-spacing:.24em;
+  padding:24px 20px 18px;width:100%;overflow:hidden;
+  box-shadow:0 8px 20px rgba(30,6,8,.42);
+  transition:transform .22s var(--ease);
+}
+.envelope::before{
+  content:"";position:absolute;top:-64px;left:-6%;width:112%;height:112px;
+  border-radius:0 0 50% 50%;
+  background:linear-gradient(180deg,#E1B65C,#C69539);
+  border-bottom:1px solid rgba(255,244,222,.5);
+}
+.envelope::after{
+  content:"福";position:absolute;top:12px;left:50%;transform:translateX(-50%);
+  width:34px;height:34px;border-radius:50%;
+  background:#8C1717;border:1px solid var(--gold-lite);
+  display:grid;place-items:center;font-size:18px;color:var(--gold-lite);
+}
+.envelope:hover{transform:translateY(-3px)}
+.envelope span{position:relative;z-index:2;display:block;margin-top:26px}
+.lattice-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.lattice-tile{
+  position:relative;text-align:left;min-height:132px;padding:14px 12px 12px;
+  border:1px solid rgba(217,169,74,.62);border-radius:2px;
+  background:linear-gradient(160deg,rgba(92,20,22,.82),rgba(60,14,16,.82));
+  box-shadow:inset 0 0 0 4px rgba(60,14,16,.9),inset 0 0 0 5px rgba(217,169,74,.2);
+  display:flex;flex-direction:column;justify-content:space-between;
+  transition:background .25s,transform .25s var(--ease);
+}
+.lattice-tile:hover{background:linear-gradient(160deg,rgba(160,32,28,.86),rgba(92,20,22,.9));transform:translateY(-3px)}
+.lattice-tile::after{
+  content:"";position:absolute;inset:6px;pointer-events:none;
+  border:1px solid rgba(217,169,74,.16);
+  background:
+    linear-gradient(var(--gold),var(--gold)) left top/9px 1px no-repeat,
+    linear-gradient(var(--gold),var(--gold)) left top/1px 9px no-repeat,
+    linear-gradient(var(--gold),var(--gold)) right top/9px 1px no-repeat,
+    linear-gradient(var(--gold),var(--gold)) right top/1px 9px no-repeat,
+    linear-gradient(var(--gold),var(--gold)) left bottom/9px 1px no-repeat,
+    linear-gradient(var(--gold),var(--gold)) left bottom/1px 9px no-repeat,
+    linear-gradient(var(--gold),var(--gold)) right bottom/9px 1px no-repeat,
+    linear-gradient(var(--gold),var(--gold)) right bottom/1px 9px no-repeat;
+  opacity:.75;
+}
+.tile-cut{color:var(--gold-lite);opacity:.92;display:block;height:56px}
+.tile-cut svg{height:56px;width:56px}
+.tile-name{font-family:var(--paper);font-size:calc(17px*var(--scale));font-weight:700;letter-spacing:.08em;color:#FFF2D9;display:block}
+.tile-note{font-size:calc(11px*var(--scale));color:rgba(240,214,154,.72);letter-spacing:.04em;display:block;margin-top:3px}
+.lantern{position:relative;display:inline-block;animation:sway 4.6s ease-in-out infinite;transform-origin:50% 0}
+.lantern svg{display:block}
+@keyframes sway{0%,100%{transform:rotate(-4deg)}50%{transform:rotate(4deg)}}
+.fu-diamond{
+  width:78px;height:78px;transform:rotate(45deg);
+  border:2px solid var(--gold);background:var(--cinnabar);
+  display:grid;place-items:center;box-shadow:0 8px 24px rgba(30,6,8,.5);
+}
+.fu-diamond span{transform:rotate(-45deg);font-family:var(--paper);font-size:38px;font-weight:700;color:var(--gold-lite)}
+.couplet-strip{
+  border:1px solid rgba(217,169,74,.55);background:rgba(44,9,11,.9);
+  padding:9px 12px;display:flex;align-items:center;justify-content:space-between;gap:10px;
+  font-family:var(--paper);font-size:calc(13px*var(--scale));letter-spacing:.12em;color:var(--gold-lite);
+  border-radius:2px;
+}
+.couplet-strip .state{display:flex;align-items:center;gap:6px;font-size:calc(11px*var(--scale));color:#FFF2D9}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--gold-lite);box-shadow:0 0 8px var(--gold-lite)}
+.dot.off{background:rgba(246,232,206,.35);box-shadow:none}
+.ink-note{font-size:calc(12px*var(--scale));line-height:1.8;color:rgba(246,232,206,.82)}
+.ink-note b{color:var(--gold-lite)}
+.screen-title{font-family:var(--paper);font-size:calc(27px*var(--scale));font-weight:700;letter-spacing:.1em;color:#FFF2D9;margin:0 0 6px;text-shadow:0 2px 10px rgba(20,4,6,.9)}
+.screen-sub{font-size:calc(12.5px*var(--scale));color:rgba(240,214,154,.92);letter-spacing:.05em;margin:0 0 18px;line-height:1.7;text-shadow:0 1px 6px rgba(20,4,6,.95)}
+.spacer{flex:1}
+/* 红帖与配对码 */
+.redcard{
+  border:1px solid rgba(217,169,74,.6);border-radius:3px;
+  background:linear-gradient(170deg,rgba(140,26,24,.9),rgba(78,14,16,.92));
+  box-shadow:inset 0 0 0 5px rgba(60,14,16,.7),inset 0 0 0 6px rgba(217,169,74,.22),0 14px 30px rgba(20,4,6,.4);
+  padding:22px 18px;
+}
+.code-row{display:flex;gap:6px;justify-content:center}
+.code-cell{
+  flex:1 1 0;min-width:0;max-width:44px;height:56px;text-align:center;
+  border:1px solid rgba(217,169,74,.7);border-radius:2px;
+  background:rgba(60,14,16,.7);color:#FFF2D9;
+  font-family:var(--paper);font-size:clamp(21px,6vw,26px);font-weight:700;
+}
+.code-cell::placeholder{color:rgba(240,214,154,.3)}
+.code-show{
+  display:flex;gap:6px;justify-content:center;align-items:center;
+  font-family:var(--paper);font-size:clamp(22px,7vw,34px);font-weight:700;color:var(--gold-lite);letter-spacing:.04em;
+}
+.code-show span{
+  flex:1 1 0;min-width:0;max-width:44px;height:56px;display:grid;place-items:center;
+  border:1px solid rgba(217,169,74,.55);background:rgba(60,14,16,.6);border-radius:2px;
+}
+.err{color:#FFD9C9;font-size:calc(12.5px*var(--scale));min-height:20px;margin-top:10px;text-align:center}
+/* 看屏页 */
+.viewport{
+  position:relative;border:2px solid var(--gold);border-radius:6px;overflow:hidden;
+  background:rgba(20,4,6,.86);aspect-ratio:9/14;
+  box-shadow:0 14px 30px rgba(0,0,0,.5);
+}
+.viewport img{width:100%;height:100%;object-fit:cover;display:block;opacity:.9}
+.viewport::after{
+  content:"对方屏幕 · 实时";position:absolute;left:0;bottom:0;right:0;
+  padding:7px 10px;font-size:11px;letter-spacing:.1em;color:#FFF2D9;
+  background:linear-gradient(0deg,rgba(30,6,8,.9),transparent);
+}
+.ptr{position:absolute;left:62%;top:38%;width:20px;height:20px;pointer-events:none}
+.ptr svg{width:100%;height:100%;fill:var(--gold-lite);stroke:#3C0E10;stroke-width:1.2}
+.toolrow{display:flex;gap:8px;justify-content:center;flex-wrap:wrap}
+.tool{
+  width:58px;height:60px;border:1px solid rgba(217,169,74,.6);border-radius:4px;
+  background:rgba(92,20,22,.86);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;
+  font-size:10px;letter-spacing:.05em;color:var(--gold-lite);
+  box-shadow:inset 0 0 0 3px rgba(60,14,16,.85);
+  transition:transform .2s var(--ease),background .2s;
+}
+.tool:hover{transform:translateY(-3px);background:var(--cinnabar)}
+.tool svg{width:21px;height:21px}
+.tool.danger{background:#8C1717;border-color:var(--gold-lite);color:#FFF2D9}
+/* 设置印记 */
+.mark-row{
+  width:100%;display:flex;align-items:center;gap:12px;text-align:left;
+  padding:13px 12px;border:1px solid rgba(217,169,74,.36);border-radius:2px;
+  background:rgba(60,14,16,.6);margin-bottom:9px;
+  font-size:calc(14px*var(--scale));color:#FFF2D9;
+}
+.mark-row:hover{background:rgba(140,26,24,.6)}
+.mark-tag{
+  writing-mode:vertical-rl;font-family:var(--paper);font-size:11px;letter-spacing:.16em;
+  color:var(--gold-lite);border:1px solid rgba(217,169,74,.45);padding:6px 3px;flex:none;
+}
+.mark-body{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px;line-height:1.4}
+.mark-body small{font-size:calc(11px*var(--scale));color:rgba(240,214,154,.7);line-height:1.5}
+.elder-mode .mark-tag{display:none}
+.elder-mode .mark-row{padding:11px 10px}
+.switch{
+  width:44px;height:24px;border-radius:12px;border:1px solid var(--gold);
+  background:rgba(30,6,8,.7);position:relative;flex:none;
+}
+.switch::after{
+  content:"";position:absolute;top:2px;left:2px;width:18px;height:18px;border-radius:50%;
+  background:rgba(246,232,206,.7);transition:transform .24s var(--ease),background .24s;
+}
+.switch[aria-pressed="true"]{background:var(--cinnabar)}
+.switch[aria-pressed="true"]::after{transform:translateX(20px);background:var(--gold-lite)}
+/* 长辈视角 */
+.elder-q{font-family:var(--paper);font-size:calc(30px*var(--scale));line-height:1.5;color:#FFF2D9;text-align:center;margin:0 0 8px}
+.elder-note{font-size:calc(14px*var(--scale));color:rgba(240,214,154,.86);text-align:center;line-height:1.8}
+.big-seal{padding:20px 14px;font-size:calc(21px*var(--scale));letter-spacing:.2em;width:100%}
+.ghost-fu{
+  position:absolute;right:-24px;top:120px;font-family:var(--paper);font-size:230px;
+  color:rgba(217,169,74,.075);pointer-events:none;line-height:1;
+}
+.center{text-align:center}
+.stack{display:flex;flex-direction:column;gap:10px}
+.hint{font-size:11px;color:rgba(240,214,154,.78);letter-spacing:.08em;text-align:center;text-shadow:0 1px 5px rgba(20,4,6,.95),0 0 12px rgba(20,4,6,.8)}
+.lantern{filter:drop-shadow(0 3px 9px rgba(20,4,6,.9))}
+.elder-panel{
+  background:rgba(48,10,12,.82);border:1px solid rgba(217,169,74,.42);
+  border-radius:3px;padding:18px 12px;box-shadow:0 10px 26px rgba(20,4,6,.4);
+}
+.ghost-fu{
+  position:absolute;right:4px;top:120px;font-family:var(--paper);font-size:200px;
+  color:rgba(217,169,74,.075);pointer-events:none;line-height:1;
+}
+
+@media(max-width:1120px){
+  .couplet{display:none}
+  .gallery{grid-template-columns:1fr}
+}
+@media(max-width:460px){
+  .device{width:min(340px,92vw);height:min(736px,198vw)}
+  .seal{width:52px;height:52px;font-size:15px}
+  .topbar{padding:14px 16px 4px}
+  .brand span,.topmeta .chip{display:none}
+  .mark-row{padding:11px 9px}
+  .mark-tag{padding:5px 2px}
+  .couplet-strip{font-size:11px}
+}
+@media(prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.001ms!important;animation-iteration-count:1!important;transition-duration:.001ms!important}
+  .foil{display:none}
+}
+</style>
+</head>
+<body>
+<div class="foil" id="foil" aria-hidden="true"></div>
+
+<header class="topbar">
+  <div class="brand"><strong>剪春</strong><span>Papercut Spring / 春节视觉主题设计稿 · 功能文案同现行版本</span></div>
+  <div class="topmeta">
+    <span class="chip">范式 03 · 纸层叙事</span>
+    <span class="chip">朱砂 · 赤金 · 宣纸米</span>
+    <button class="toggle" id="elderToggle" aria-pressed="false">长辈大字</button>
+  </div>
+</header>
+
+<main class="gallery">
+  <aside class="couplet" aria-label="设计范式说明">
+    视觉是春节　文案是功能
+    <small>展示壳 · 非 App 内文字</small>
+  </aside>
+  <section class="device-wrap">
+    <div class="device" id="device">
+      <div class="paper-bg" id="paperBg"></div>
+      <div class="grain"></div>
+      <div class="notch" aria-hidden="true"></div>
+      <div class="statusbar">
+        <span>09:41</span>
+        <span class="sig" aria-hidden="true">
+          <svg viewBox="0 0 16 16"><rect x="1" y="10" width="2.6" height="5" rx=".6"/><rect x="5" y="7" width="2.6" height="8" rx=".6"/><rect x="9" y="4" width="2.6" height="11" rx=".6"/><rect x="13" y="1" width="2.6" height="14" rx=".6" opacity=".45"/></svg>
+        </span>
+      </div>
+      <div class="screen" id="screen"></div>
+      <div class="homebar" aria-hidden="true"></div>
+    </div>
+    <div class="devicecap" id="devicecap">朱印翻页 · 可交互高保真原型</div>
+  </section>
+  <aside class="couplet" aria-label="组件与令牌说明">
+    朱印为钮　窗棂为格　灯笼为态
+    <small>组件全部原创自绘 · 背景原创生成</small>
+  </aside>
+</main>
+
+<nav class="sealnav" id="sealnav" aria-label="界面场景"></nav>
+<div class="demo-bar" aria-label="原型演示控制，不属于 App 界面">
+  <span class="tag">演示码 382619</span>
+  <button id="demoRequest" aria-label="模拟收到协助请求">模拟收到请求 →</button>
+  <span>原型注记与说明均在展示壳，不进入 App 界面</span>
+</div>
+<footer class="foot" id="foot"></footer>
+
+<script>
+/* =========================================================
+   全部图形组件由本文件自绘生成：无任何外部图标库 / 组件库 / 字体 CDN
+   ========================================================= */
+const A = 'assets/';
+const BG = {
+  cover: `url("${A}cny-paper-cover.webp")`,
+  home:  `url("${A}cny-paper-main.webp")`,
+  stage: `url("${A}cny-paper-stage.webp")`
+};
+
+/* --- 线性图标（自绘 24 视口） --- */
+const P = {
+  undo:`<path d="M9 5L4 10l5 5"/><path d="M4 10h9a5 5 0 010 10h-3"/>`,
+  pen:`<path d="M15 5l4 4"/><path d="M4 20l4.5-1 10-10a2.1 2.1 0 00-3-3l-10 10L4 20z"/>`,
+  cursor:`<path d="M5 3l14 9-7 1.5L9 20z"/>`,
+  end:`<rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 12h6"/>`,
+  refresh:`<path d="M20 11a8 8 0 10-2 5.5"/><path d="M20 5v6h-6"/>`,
+  people:`<circle cx="9" cy="8" r="3"/><path d="M3 20c0-3.4 2.7-6 6-6s6 2.6 6 6"/><circle cx="17.5" cy="9" r="2.2"/><path d="M16 14c2.6.1 4.5 2.3 4.5 5"/>`,
+  window:`<rect x="3" y="4" width="18" height="16" rx="1"/><path d="M12 4v16M3 12h18"/>`,
+  gear:`<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/>`,
+  link:`<path d="M9 15l6-6"/><path d="M10.5 6.5l1.2-1.2a4 4 0 015.7 5.7L15 13.5"/><path d="M13.5 17.5l-1.2 1.2a4 4 0 01-5.7-5.7L9 10.5"/>`,
+  coin:`<circle cx="12" cy="12" r="9"/><rect x="9" y="9" width="6" height="6" rx="1"/>`,
+  bloom:`<path d="M12 3c2 2.6 2 5 0 6.6C10 8 10 5.6 12 3z"/><path d="M12 21c-2-2.6-2-5 0-6.6 2 1.6 2 4 0 6.6z"/><path d="M3 12c2.6-2 5-2 6.6 0C8 14 5.6 14 3 12z"/><path d="M21 12c-2.6 2-5 2-6.6 0 1.6-2 4-2 6.6 0z"/><circle cx="12" cy="12" r="1.6"/>`
+};
+const I = (name,size)=>`<svg viewBox="0 0 24 24" width="${size||24}" height="${size||24}" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[name]||''}</svg>`;
+
+/* --- 剪纸圆窗花（计算生成 12 瓣 + 铜钱心） --- */
+function rosette(size){
+  let petals='';
+  for(let i=0;i<12;i++) petals+=`<ellipse cx="60" cy="27" rx="7.5" ry="18" transform="rotate(${i*30} 60 60)"/>`;
+  let beads='';
+  for(let i=0;i<12;i++) beads+=`<circle cx="60" cy="8" r="2" transform="rotate(${i*30} 60 60)"/>`;
+  return `<svg viewBox="0 0 120 120" width="${size||120}" height="${size||120}" aria-hidden="true">
+    <g fill="none" stroke="currentColor" stroke-width="1.5" opacity=".92">${petals}</g>
+    <g fill="currentColor" opacity=".85">${beads}</g>
+    <circle cx="60" cy="60" r="47" fill="none" stroke="currentColor" stroke-width="1" opacity=".55"/>
+    <circle cx="60" cy="60" r="17" fill="none" stroke="currentColor" stroke-width="2"/>
+    <rect x="53.5" y="53.5" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"/>
+  </svg>`;
+}
+/* --- 灯笼：亮 / 暗两态，作为连接状态而非纯色点 --- */
+function lantern(size,w,bright){
+  return `<span class="lantern" ${bright?'':'style="animation:none;opacity:.55"'}>
+  <svg viewBox="0 0 48 72" width="${size||w||40}" height="${(size||w||40)*1.5}" aria-hidden="true">
+    <path d="M24 0v8" stroke="#D9A94A" stroke-width="1.6"/>
+    <rect x="16" y="7" width="16" height="4" rx="1.5" fill="#D9A94A"/>
+    <ellipse cx="24" cy="29" rx="18" ry="21" fill="${bright?'#C62C23':'#6B1A18'}" stroke="#D9A94A" stroke-width="1.6"/>
+    <path d="M24 8v42M15 11c-4 12-4 24 0 36M33 11c4 12 4 24 0 36" fill="none" stroke="#D9A94A" stroke-width="1" opacity=".8"/>
+    <rect x="17" y="49" width="14" height="4" rx="1.5" fill="#D9A94A"/>
+    <path d="M20 53v10M24 53v13M28 53v10" stroke="#D9A94A" stroke-width="1.4"/>
+    <text x="24" y="35" text-anchor="middle" font-size="15" font-weight="700" fill="#F0D69A" font-family="SimSun,serif">福</text>
+  </svg></span>`;
+}
+/* --- 剪纸图腾（窗格用，实心剪纸语言） --- */
+const CUT = {
+  link:`<svg viewBox="0 0 56 56" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="20" cy="28" r="12"/><circle cx="36" cy="28" r="12"/></g><path d="M26 20h4M26 36h4" stroke="currentColor" stroke-width="2.2"/><circle cx="28" cy="28" r="3.2" fill="currentColor"/></svg>`,
+  people:`<svg viewBox="0 0 56 56" aria-hidden="true"><g fill="currentColor"><circle cx="20" cy="17" r="7"/><path d="M7 46c0-9 6-15 13-15s13 6 13 15z"/><circle cx="38" cy="21" r="5.5"/><path d="M29 46c0-7 4-12 9-12s9 5 9 12z" opacity=".78"/></g></svg>`,
+  window:`<svg viewBox="0 0 56 56" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="2.2"><rect x="8" y="8" width="40" height="40" rx="1"/><path d="M28 8v40M8 28h40M8 8l10 10M48 8L38 18M8 48l10-10M48 48L38 38"/></g><circle cx="28" cy="28" r="4" fill="currentColor"/></svg>`,
+  gear:`<svg viewBox="0 0 56 56" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="28" cy="28" r="10"/><circle cx="28" cy="28" r="19" stroke-dasharray="4 5"/></g><g fill="currentColor"><circle cx="28" cy="5" r="2.6"/><circle cx="28" cy="51" r="2.6"/><circle cx="5" cy="28" r="2.6"/><circle cx="51" cy="28" r="2.6"/></g></svg>`
+};
+const C = (n)=>CUT[n]||'';
+const strip = (left,state,on)=>`<div class="couplet-strip"><span>${left}</span><span class="state"><i class="dot ${on?'':'off'}"></i>${state}</span></div>`;
+
+/* =========================================================
+   场景：每一张都是一张「红纸」，切换用揭纸动画
+   ========================================================= */
+/* =========================================================
+   功能文案字典 W：与视觉主题解耦
+   全部取自 app/src/main/java/com/lcw/assist 现行代码里的真实文案，
+   或按现行术语补齐的功能性描述。换主题时只改视觉层，不动 W。
+   ========================================================= */
+const W = {
+  app:'远程协助',
+  roleHelper:'帮助家人', roleHelpee:'请家人帮忙',
+  start:'开始设置', back:'← 返回', settings:'设置',
+  pairedPeople:'已配对的家人', choosePerson:'选择本次要帮助的家人',
+  inputCode:'输入配对码', code:'配对码', codeSix:'填满 6 位即配对',
+  pair:'配对', codeWrong:'配对码不对，或者已经过期',
+  codeHint:'让家人选择「请家人帮忙」，把配对码告诉你',
+  tellCode:'告诉家人配对码', refreshCode:'重新获取配对码',
+  codeExpired:'配对码过期后，点击重新获取即可',
+  codeWhere:'家人在自己的手机上选择「帮助家人」，输入这 6 位配对码',
+  waiting:'等待输入', connected:'已连线', offline:'未连线',
+  myFamily:'我的家人', peerScreen:'对方屏幕',
+  helpStart:'开始帮助', settingsNote:'连接方式与通知',
+  assisting:'协助中', viewOnly:'仅看屏', canControl:'可代操作',
+  waitScreen:'等待画面', waitReady:'等待共享画面就绪',
+  qualityTools:'画质与工具', waitAction:'等待操作',
+  consentQ:'家人想帮你看屏幕', consentNote:'同意后还需完成系统共享授权',
+  consentEach:'每次仍需你单独同意', consentShare:'同意共享屏幕',
+  consentDeny:'暂不接受', consentDenied:'已暂不接受，什么都不会共享',
+  allowControl:'共享并允许本次操作', endAssist:'结束协助',
+  elderText:'长辈大字', elderNote:'按钮与文字一并放大',
+  relayOn:'下次仅用中继', relayOff:'下次优先直连',
+  notif:'开启通知', notifNote:'开启通知才能接收请求',
+  checkUpdate:'检查新版本', upToDate:'当前 v2.0.1 · 已是最新',
+  undo:'撤销', pen:'画笔', cursor:'指针', refresh:'刷新', end:'结束'
+};
+
+const state = { connected:false, allowed:false, relay:false, elder:false, notif:true, code:'' };
+const CODE = '382619';
+
+const SCENES = [
+  { key:'cover', seal:'封面', bg:'cover',
+    cap:'封面 · 启动页',
+    foot:'视觉层是春节纸雕主题，功能层沿用 <b>W 字典</b>里的现行产品文案；两者解耦，换肤不改字。',
+    html:()=>`<div class="sheet">
+      <div class="spacer"></div>
+      <!-- 背景图自带大圆窗花，此处留出透窗区，不再重复自绘窗花 -->
+      <div aria-hidden="true" style="height:196px"></div>
+      <h1 class="screen-title center" style="font-size:calc(34px*var(--scale));letter-spacing:.18em;text-shadow:0 2px 12px rgba(20,4,6,.9)">${W.app}</h1>
+      <p class="screen-sub center" style="font-size:calc(14px*var(--scale))">${W.roleHelper} · ${W.roleHelpee}</p>
+      <div class="ink-note center" style="margin-bottom:22px">两台手机都安装本应用，用 6 位${W.code}连接<br>${W.codeHint}</div>
+      <button class="seal-btn" data-go="home" style="width:100%" aria-label="${W.start}，进入首页">${W.start}</button>
+      <div class="spacer"></div>
+    </div>` },
+
+  { key:'home', seal:'首页', bg:'home',
+    cap:'帮助方 · 首页',
+    foot:'四格窗棂沿用现行功能命名：<b>输入配对码 / 我的家人 / 对方屏幕 / 设置</b>。唯一主行动是底部红包形状的「开始帮助」。',
+    html:()=>`<div class="sheet">
+      ${strip(W.pairedPeople, state.connected?W.connected:W.offline, state.connected)}
+      <div style="display:flex;align-items:center;justify-content:space-between;margin:16px 0 12px">
+        <div><h2 class="screen-title" style="font-size:calc(24px*var(--scale))">${W.roleHelper}</h2>
+        <p class="screen-sub" style="margin:0">${W.choosePerson}</p></div>
+        ${lantern(38,38,state.connected)}
+      </div>
+      <div class="lattice-grid">
+        <button class="lattice-tile" data-go="claim" aria-label="${W.inputCode}"><span class="tile-cut">${C('link')}</span><span><span class="tile-name">${W.inputCode}</span><span class="tile-note">${W.codeSix}</span></span></button>
+        <button class="lattice-tile" data-go="code" aria-label="${W.myFamily}，查看配对码"><span class="tile-cut">${C('people')}</span><span><span class="tile-name">${W.myFamily}</span><span class="tile-note">${W.pairedPeople}</span></span></button>
+        <button class="lattice-tile" data-go="live" aria-label="${W.peerScreen}"><span class="tile-cut">${C('window')}</span><span><span class="tile-name">${W.peerScreen}</span><span class="tile-note">${state.connected?W.assisting:W.waitScreen}</span></span></button>
+        <button class="lattice-tile" data-go="marks" aria-label="${W.settings}"><span class="tile-cut">${C('gear')}</span><span><span class="tile-name">${W.settings}</span><span class="tile-note">${W.settingsNote}</span></span></button>
+      </div>
+      <div class="spacer"></div>
+      <button class="envelope" data-go="claim" aria-label="${W.helpStart}，去${W.inputCode}"><span>${W.helpStart}</span></button>
+    </div>` },
+
+  { key:'claim', seal:'配对', bg:'home',
+    cap:'帮助方 · 输入配对码',
+    foot:'六个方格用真实输入框，自动跳格、可粘贴；错误提示沿用现行文案 <b>「配对码不对，或者已经过期」</b>，不被键盘遮挡。',
+    html:()=>`<div class="sheet">
+      <button class="toggle" data-go="home" style="align-self:flex-start;font-size:11px" aria-label="返回首页">${W.back}</button>
+      <h2 class="screen-title" style="margin-top:16px">${W.inputCode}</h2>
+      <p class="screen-sub">${W.codeHint}</p>
+      <div class="redcard">
+        <div class="ink-note center" style="margin-bottom:14px">${W.code} · 六位</div>
+        <div class="code-row" id="codeRow">
+          ${[0,1,2,3,4,5].map(i=>`<input class="code-cell" id="cc${i}" inputmode="numeric" maxlength="1" aria-label="${W.code}第 ${i+1} 位" autocomplete="off">`).join('')}
+        </div>
+        <div class="err" id="claimErr" role="status" aria-live="polite"></div>
+      </div>
+      <div class="spacer"></div>
+      <button class="envelope" id="submitCode" aria-label="${W.pair}并提交${W.code}"><span>${W.pair}</span></button>
+    </div>` },
+
+  { key:'code', seal:'亮码', bg:'cover',
+    cap:'被协助方 · 告诉家人配对码',
+    foot:'福字斗方是装饰，文字是现行功能文案：长辈只需<b>念出 6 位配对码</b>，不需要理解任何节日隐喻。',
+    html:()=>`<div class="sheet">
+      <div class="center" style="margin:6px 0 12px"><div class="fu-diamond" style="margin:0 auto"><span>福</span></div></div>
+      <h2 class="screen-title center" style="font-size:calc(23px*var(--scale))">${W.tellCode}</h2>
+      <p class="screen-sub center">${W.codeWhere}</p>
+      <div class="redcard">
+        <div class="code-show">${CODE.split('').map(d=>`<span>${d}</span>`).join('')}</div>
+        <div class="ink-note center" style="margin-top:14px">${W.codeExpired}</div>
+      </div>
+      <div class="spacer"></div>
+      <div class="stack">
+        <button class="seal-btn ghost" id="refreshCode" aria-label="${W.refreshCode}">${W.refreshCode}</button>
+      </div>
+      <div class="hint" style="margin-top:12px">${strip(W.pairedPeople,W.waiting,false)}</div>
+    </div>` },
+
+  { key:'live', seal:'看屏', bg:'stage',
+    cap:'帮助方 · 对方屏幕',
+    foot:'幕布式纸雕背景承托画面；工具形状是方形朱印（视觉），标签是 <b>撤销 / 画笔 / 指针 / 刷新 / 结束</b>（功能）。',
+    html:()=>`<div class="sheet">
+      ${strip(W.assisting, state.allowed?W.canControl:W.viewOnly, state.allowed)}
+      <div style="margin:14px 0 10px;display:flex;align-items:center;justify-content:space-between">
+        <h2 class="screen-title" style="font-size:calc(21px*var(--scale));margin:0">${W.peerScreen}</h2>
+        ${lantern(30,30,true)}
+      </div>
+      <div class="viewport">
+        <img src="${A}cny-paper-cover.webp" alt="${W.peerScreen}模拟画面">
+        <div class="ptr">${I('cursor',20)}</div>
+      </div>
+      <div class="spacer"></div>
+      <div class="toolrow">
+        <button class="tool" id="toolUndo" aria-label="${W.undo}上一步">${I('undo')}${W.undo}</button>
+        <button class="tool" id="toolPen" aria-label="${W.pen}标注">${I('pen')}${W.pen}</button>
+        <button class="tool" id="toolPtr" aria-label="${W.cursor}指示">${I('cursor')}${W.cursor}</button>
+        <button class="tool" id="toolRef" aria-label="${W.refresh}画面">${I('refresh')}${W.refresh}</button>
+        <button class="tool danger" id="toolEnd" aria-label="${W.endAssist}">${I('end')}${W.end}</button>
+      </div>
+      <div class="hint" id="toolMsg" role="status" aria-live="polite" style="margin-top:10px">${W.waitAction}</div>
+    </div>` },
+
+  { key:'elder', seal:'同意', bg:'cover',
+    cap:'被协助方 · 一次授权',
+    foot:'大字问句用现行文案「家人想帮你看屏幕」，并保留 <b>系统共享授权告知</b> 与「每次仍需你单独同意」；允许代操作是独立可选动作。',
+    html:()=>`<div class="sheet">
+      <div class="ghost-fu" aria-hidden="true">福</div>
+      <div class="spacer"></div>
+      <div aria-hidden="true" style="height:104px"></div>
+      <div class="elder-panel">
+        <h2 class="elder-q">${W.consentQ}</h2>
+        <p class="elder-note" style="margin:10px 0 0">${W.consentNote}<br>${W.consentEach}</p>
+      </div>
+      <div class="spacer"></div>
+      <div class="stack">
+        <button class="seal-btn big-seal" id="elderAllow" aria-label="${W.consentShare}">${W.consentShare}</button>
+        <button class="seal-btn ghost big-seal" id="elderDeny" aria-label="${W.consentDeny}">${W.consentDeny}</button>
+      </div>
+      <button class="toggle" id="elderControl" style="align-self:center;margin-top:10px;font-size:12px" aria-label="${W.allowControl}">${W.allowControl}</button>
+      <div class="hint" id="elderMsg" role="status" aria-live="polite" style="margin-top:14px">同意后默认仅看屏</div>
+    </div>` },
+
+  { key:'marks', seal:'设置', bg:'home',
+    cap:'设置 · 竖签列表',
+    foot:'左侧竖排小签是视觉装饰，功能文案沿用现行 <b>长辈大字 / 下次仅用中继 / 开启通知</b>；全部是语义化 button。',
+    html:()=>`<div class="sheet">
+      <button class="toggle" data-go="home" style="align-self:flex-start;font-size:11px" aria-label="返回首页">${W.back}</button>
+      <h2 class="screen-title" style="margin-top:16px">${W.settings}</h2>
+      <p class="screen-sub">${W.settingsNote}</p>
+      <div class="mark-row" role="group" aria-label="长辈大字设置">
+        <span class="mark-tag">字号</span><span class="mark-body">${W.elderText}<span>${W.elderNote}</span></span>
+        <button class="switch" id="swElder" role="switch" aria-checked="${state.elder}" aria-label="${W.elderText}"></button>
+      </div>
+      <div class="mark-row" role="group" aria-label="连接方式设置">
+        <span class="mark-tag">连接</span><span class="mark-body">${W.relayOn}<span>${state.relay?'已开启 · 更稳更私密':'关闭 · 优先直连'}</span></span>
+        <button class="switch" id="swRelay" role="switch" aria-checked="${state.relay}" aria-label="${W.relayOn}"></button>
+      </div>
+      <div class="mark-row" role="group" aria-label="通知设置">
+        <span class="mark-tag">通知</span><span class="mark-body">${W.notif}<span>${W.notifNote}</span></span>
+        <button class="switch" id="swNotif" role="switch" aria-checked="true" aria-label="${W.notif}"></button>
+      </div>
+      <div class="spacer"></div>
+      <button class="seal-btn ghost" id="checkUpdate" aria-label="${W.checkUpdate}">${W.checkUpdate}</button>
+      <div class="hint" id="markMsg" role="status" aria-live="polite" style="margin-top:12px">${W.upToDate}</div>
+    </div>` }
+];
+
+const $ = (s,r=document)=>r.querySelector(s);
+const $$ = (s,r=document)=>Array.from(r.querySelectorAll(s));
+let current='cover';
+
+function buildNav(){
+  $('#sealnav').innerHTML = SCENES.map(s=>
+    `<button class="seal" data-scene="${s.key}" aria-current="${s.key===current}" aria-label="切换到${s.seal}界面"><span>${s.seal[0]}</span><span>${s.seal[1]}</span></button>`).join('');
+  $$('#sealnav .seal').forEach(b=>b.onclick=()=>render(b.dataset.scene));
+}
+function render(key){
+  const sc = SCENES.find(s=>s.key===key); if(!sc) return;
+  current=key;
+  $('#paperBg').style.backgroundImage = BG[sc.bg];
+  const screen=$('#screen');
+  screen.classList.toggle('shade-cover', sc.bg==='cover');
+  screen.innerHTML = `<div class="sheet reveal">${sc.html()}</div>`;
+  // 兼容：html() 自带 sheet 外壳时去掉重复层
+  const outer=$('.sheet.reveal',screen);
+  if(outer && outer.querySelector('.sheet')) outer.replaceWith(outer.querySelector('.sheet'));
+  // 再补 reveal 动画类
+  const sheet=$('.sheet',screen); if(sheet) sheet.classList.add('reveal');
+  $('#devicecap').textContent = sc.cap;
+  $('#foot').innerHTML = sc.foot;
+  $$('#sealnav .seal').forEach(b=>b.setAttribute('aria-current', String(b.dataset.scene===key)));
+  bind(sc);
+}
+function bind(sc){
+  $$('[data-go]', $('#screen')).forEach(el=>el.onclick=()=>render(el.dataset.go));
+  if(sc.key==='claim') bindClaim();
+  if(sc.key==='code') bindCode();
+  if(sc.key==='live') bindLive();
+  if(sc.key==='elder') bindElder();
+  if(sc.key==='marks') bindMarks();
+}
+function toast(sel,msg){ const e=$(sel); if(e) e.textContent=msg; }
+
+function bindClaim(){
+  const cells=$$('.code-cell');
+  cells.forEach((c,i)=>{
+    c.addEventListener('input',()=>{
+      c.value=c.value.replace(/\D/g,'').slice(0,1);
+      if(c.value&&i<5) cells[i+1].focus();
+      $('#claimErr').textContent='';
+    });
+    c.addEventListener('keydown',e=>{
+      if(e.key==='Backspace'&&!c.value&&i>0) cells[i-1].focus();
+      if(e.key==='ArrowLeft'&&i>0) cells[i-1].focus();
+      if(e.key==='ArrowRight'&&i<5) cells[i+1].focus();
+    });
+    c.addEventListener('paste',e=>{
+      const t=(e.clipboardData||window.clipboardData).getData('text').replace(/\D/g,'').slice(0,6);
+      if(t.length){e.preventDefault();t.split('').forEach((d,j)=>{if(cells[j])cells[j].value=d});cells[Math.min(t.length,5)].focus();}
+    });
+  });
+  $('#submitCode').onclick=()=>{
+    const v=cells.map(c=>c.value).join('');
+    if(v.length<6){$('#claimErr').textContent='还差 '+(6-v.length)+' 位数字';return;}
+    if(v!==CODE){$('#claimErr').textContent=W.codeWrong;return;}
+    state.connected=true;$('#claimErr').textContent='';render('live');
+  };
+  cells[0].focus();
+}
+function bindCode(){
+  $('#refreshCode').onclick=()=>toast('#foot',W.code+'已更换 · 原码立即失效');
+}
+function bindLive(){
+  const map={toolUndo:'已撤销上一步标注',toolPen:'画笔已拿起，可在屏幕上圈点',toolPtr:'指针已显示给家人',toolRef:'画面已刷新'};
+  Object.keys(map).forEach(id=>{const e=$('#'+id);if(e)e.onclick=()=>toast('#toolMsg',map[id]);});
+  $('#toolEnd').onclick=()=>{state.allowed=false;toast('#toolMsg',W.endAssist+'已结束');render('home');};
+}
+function bindElder(){
+  $('#elderAllow').onclick=()=>{state.allowed=false;state.connected=true;toast('#elderMsg','已同意 · 默认'+W.viewOnly);setTimeout(()=>render('live'),420);};
+  $('#elderControl').onclick=()=>{state.allowed=true;state.connected=true;toast('#elderMsg','已允许本次代操作 · '+W.consentEach);setTimeout(()=>render('live'),420);};
+  $('#elderDeny').onclick=()=>{state.allowed=false;toast('#elderMsg',W.consentDenied);};
+}
+function bindMarks(){
+  const wire=(id,key,msg)=>{const e=$('#'+id);if(!e)return;e.onclick=()=>{
+    state[key]=!state[key];e.setAttribute('aria-checked',String(state[key]));
+    e.classList.toggle('on',state[key]);
+    toast('#markMsg',msg(state[key]));
+    if(key==='elder') applyElder();
+  };};
+  wire('swElder','elder',v=>v?W.elderText+'已开启':'已恢复常规字号');
+  wire('swRelay','relay',v=>v?W.relayOn:W.relayOff);
+  wire('swNotif','notif',v=>v?W.notif+'已开启':W.notif+'已关闭');
+  syncSwitches();
+  $('#checkUpdate').onclick=()=>toast('#markMsg','已检查 · 当前 v2.0.1 已是最新');
+}
+function syncSwitches(){
+  [['swElder',state.elder],['swRelay',state.relay]].forEach(([id,v])=>{
+    const e=$('#'+id);if(e){e.setAttribute('aria-checked',String(v));e.classList.toggle('on',v);}
+  });
+}
+function applyElder(){
+  document.documentElement.style.setProperty('--scale',state.elder?'1.24':'1');
+  document.documentElement.classList.toggle('elder-mode',state.elder);
+  $('#elderToggle').setAttribute('aria-pressed',String(state.elder));
+}
+// 印泥开关用 class on 控制，避免依赖属性选择器兼容差异
+const extra=document.createElement('style');
+extra.textContent='.switch.on{background:var(--cinnabar)}.switch.on::after{transform:translateX(20px);background:var(--gold-lite)}';
+document.head.appendChild(extra);
+
+$('#elderToggle').onclick=()=>{state.elder=!state.elder;applyElder();if(current==='marks')syncSwitches();};
+$('#demoRequest').onclick=()=>render('elder');
+// 金箔碎屑
+$('#foil').innerHTML=Array.from({length:14},(_,i)=>
+  `<i style="left:${(i*7.3+3)%100}%;animation-duration:${7+i*0.8}s;animation-delay:-${i*1.1}s;transform:scale(${.5+(i%4)*.25})"></i>`).join('');
+
+buildNav();
+render('cover');
+</script>
+</body>
+</html>

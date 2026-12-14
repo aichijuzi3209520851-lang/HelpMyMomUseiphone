@@ -17,6 +17,7 @@ local.properties
 # Local caches and generated artifacts
 /.kotlin/
 /.shots/
+/.workbuddy/
 __pycache__/
 *.py[cod]
 *.apk

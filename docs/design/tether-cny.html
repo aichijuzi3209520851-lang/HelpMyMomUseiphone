@@ -1,0 +1,626 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>牵丝 · 新春版</title>
+<style>
+:root{
+  --moss-50:#FDF1EC; --moss-100:#FBE2D6; --moss-200:#F6C6B2; --moss-300:#EE9E82;
+  --moss-400:#E06A4A; --moss-500:#C43D2B; --moss-600:#B0211F; --moss-700:#8E1A18;
+  --moss-800:#6E1413; --moss-900:#4D0F0E;
+  --paper:#FBF6EE; --paper-2:#F6EDE0; --surface:#FFFDF8;
+  --line:#EBD9C8;
+  --ink-900:#2B1A16; --ink-700:#4A342C; --ink-500:#7A6355; --ink-300:#B39C8D;
+  --gold:#D4A017; --gold-soft:#F2DFAE; --gold-deep:#A87B10;
+  --night:#1C0F0B; --night-2:#26140F; --night-line:#3E2019; --night-ink:#F7EDE2; --night-muted:#C4A894;
+  --clay:#B45544;
+  --font-d:"Outfit","PingFang SC","Microsoft YaHei",sans-serif;
+  --font-b:"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  --fs-h1:34px; --fs-body:18px; --fs-sm:15px; --fs-xs:13px;
+  --scale:1;
+  --ease:cubic-bezier(.16,1,.3,1);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:var(--font-b);background:#F3E7DB;color:var(--ink-900);
+  -webkit-font-smoothing:antialiased;min-height:100vh}
+.workbench{max-width:1500px;margin:0 auto;padding:24px}
+.topbar{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:18px}
+.brand{display:flex;align-items:center;gap:12px;margin-right:auto}
+.brand-mark{width:44px;height:44px;background:var(--moss-600);
+  border-radius:14px 22px 12px 20px;display:grid;place-items:center}
+.brand h1{font-family:var(--font-d);font-size:21px;letter-spacing:-.03em}
+.brand p{font-size:12px;color:var(--ink-500)}
+.tabs{display:flex;gap:5px;flex-wrap:wrap;background:var(--surface);padding:6px;border-radius:var(--pill,999px)}
+.tabs{border-radius:999px}
+.tab{border:0;background:transparent;font-family:var(--font-b);font-size:13px;color:var(--ink-500);
+  padding:9px 14px;border-radius:999px;cursor:pointer;transition:.2s var(--ease)}
+.tab:hover{background:var(--paper-2)}
+.tab[aria-selected="true"]{background:var(--moss-700);color:#fff;font-weight:600}
+.toggle{display:flex;align-items:center;gap:8px;background:var(--surface);padding:10px 14px;
+  border-radius:999px;font-size:13px;color:var(--ink-500);cursor:pointer;user-select:none}
+.toggle input{appearance:none;width:36px;height:20px;border-radius:99px;background:var(--line);
+  position:relative;cursor:pointer;transition:.2s}
+.toggle input::after{content:"";position:absolute;top:3px;left:3px;width:14px;height:14px;
+  border-radius:50%;background:#fff;transition:transform .2s var(--ease)}
+.toggle input:checked{background:var(--moss-600)}
+.toggle input:checked::after{transform:translateX(16px)}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) 400px minmax(280px,1fr);gap:30px;align-items:start}
+@media(max-width:1240px){.layout{grid-template-columns:1fr 400px}.notes{display:none}}
+@media(max-width:860px){.layout{grid-template-columns:1fr}.stage{order:-1}}
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:24px;padding:26px;box-shadow:0 8px 32px rgba(40,74,50,.10)}
+.panel h2{font-family:var(--font-d);font-size:19px;letter-spacing:-.02em;margin-bottom:5px}
+.panel .sub{font-size:13px;color:var(--ink-500);line-height:1.6;margin-bottom:22px}
+.group{margin-bottom:24px}
+.group-title{font-size:11px;font-weight:700;letter-spacing:.1em;color:var(--ink-500);text-transform:uppercase;margin-bottom:12px}
+.phase-list{display:flex;flex-direction:column;gap:9px}
+.phase-item{display:flex;align-items:center;gap:11px;font-size:13px;color:var(--ink-700);cursor:pointer;
+  padding:10px 12px;border-radius:14px;border:1px solid transparent;transition:.15s var(--ease)}
+.phase-item:hover{background:var(--paper-2)}
+.phase-item[data-active="true"]{background:var(--moss-50);border-color:var(--moss-200);font-weight:600}
+.phase-item .sw{width:14px;height:14px;border-radius:48% 52% 44% 56%;flex:none}
+.token-note{font-size:12.5px;line-height:1.95;color:var(--ink-500)}
+.token-note b{color:var(--ink-900)}
+.demo-hint{font-size:12px;color:var(--ink-500);line-height:1.7}
+.stage{display:flex;justify-content:center}
+.phone{width:400px;height:860px;border-radius:52px;overflow:hidden;position:relative;
+  display:flex;flex-direction:column;background:var(--paper);
+  box-shadow:0 0 0 10px #1A251D,0 0 0 11px #334236,0 24px 60px rgba(40,74,50,.20)}
+.statusbar{height:42px;display:flex;align-items:center;justify-content:space-between;
+  padding:0 28px;font-size:13px;font-weight:600;flex:none;position:relative;z-index:9;color:var(--ink-900)}
+.statusbar .notch{width:100px;height:22px;background:#1A251D;border-radius:0 0 14px 14px;
+  position:absolute;top:0;left:50%;transform:translateX(-50%)}
+.stage-area{flex:1;position:relative;overflow:hidden}
+
+/* ============ 丝线层 ============ */
+.thread-svg{position:absolute;inset:0;width:100%;height:100%}
+.thread-base{fill:none;stroke:var(--moss-100);stroke-width:26;stroke-linecap:round}
+.thread{fill:none;stroke-linecap:round;transition:stroke .6s var(--ease),stroke-width .6s var(--ease),opacity .5s}
+.phase-idle .thread{stroke:var(--moss-300);stroke-width:3.5;stroke-dasharray:4 10;animation:none}
+.phase-waiting .thread{stroke:var(--moss-500);stroke-width:4;stroke-dasharray:9 13;animation:flow 2.6s linear infinite}
+.phase-live .thread{stroke:var(--gold);stroke-width:5.5;stroke-dasharray:16 9;animation:flow 1.5s linear infinite;
+  filter:drop-shadow(0 0 9px rgba(201,151,58,.55))}
+.phase-end .thread{stroke:var(--ink-300);stroke-width:2.5;stroke-dasharray:2 12;opacity:.5}
+@keyframes flow{to{stroke-dashoffset:-44}}
+.thread-glow{fill:none;stroke-width:5.5;stroke-linecap:round;stroke:var(--gold);opacity:0;
+  stroke-dasharray:120 900;pointer-events:none}
+.phase-ritual .thread-glow{opacity:.9;animation:sweep 1.7s var(--ease) 1}
+@keyframes sweep{0%{stroke-dashoffset:900;stroke-dasharray:120 900}
+  60%{stroke-dasharray:180 840}100%{stroke-dashoffset:-320;stroke-dasharray:120 900}}
+.pulse-dot{fill:var(--gold);opacity:0}
+.phase-live .pulse-dot{opacity:.95;animation:fadePulse 3.4s linear infinite}
+.pulse-dot circle{fill:inherit}
+@keyframes fadePulse{0%{opacity:0}12%{opacity:.95}88%{opacity:.95}100%{opacity:0}}
+
+/* ============ 呼吸体 ============ */
+.body{cursor:pointer;transform-box:fill-box;transform-origin:center}
+.body .blob{transition:.5s var(--ease)}
+.breathe{animation:breathe 5.2s ease-in-out infinite;transform-box:fill-box;transform-origin:center}
+@keyframes breathe{0%,100%{transform:scale(1)}50%{transform:scale(1.045)}}
+.breathe-slow{animation:breathe 7s ease-in-out infinite;transform-box:fill-box;transform-origin:center}
+.body.me .blob{fill:var(--moss-100);stroke:var(--gold-deep);stroke-width:2.5;filter:drop-shadow(0 8px 18px rgba(176,33,31,.24))}
+.body.mom .blob{fill:var(--moss-600);stroke:var(--gold);stroke-width:3;filter:drop-shadow(0 12px 26px rgba(142,26,24,.38))}
+.phase-waiting .body.mom .blob{fill:var(--moss-500)}
+.phase-live .body .blob{fill:var(--gold-soft);stroke:var(--gold-deep)}
+.body .tag{font-family:var(--font-b);font-weight:900;fill:var(--gold-soft);paint-order:stroke}
+.body.me .tag{fill:var(--moss-800)}
+.body .sub{fill:rgba(247,237,226,.8);font-size:12px}
+.body.me .sub{fill:var(--moss-700)}
+.ripple{fill:none;stroke:var(--moss-500);opacity:0;transform-box:fill-box;transform-origin:center}
+.phase-waiting .ripple{animation:rippleOut 2.8s ease-out infinite}
+@keyframes rippleOut{0%{opacity:.55;stroke-width:2.5;transform:scale(.6)}
+  100%{opacity:0;stroke-width:1;transform:scale(1.5)}}
+
+/* ============ 环形菜单 ============ */
+.orbit{position:absolute;inset:0;pointer-events:none;z-index:6}
+.orbit .item{position:absolute;width:64px;height:64px;margin:-32px 0 0 -32px;border:1.5px solid var(--gold);cursor:pointer;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;
+  font-family:var(--font-b);font-size:11px;font-weight:700;color:var(--moss-800);
+  background:var(--surface);border-radius:48% 52% 44% 56%;
+  box-shadow:0 6px 18px rgba(142,26,24,.20);opacity:0;transform:scale(.5);
+  transition:transform .45s var(--ease),opacity .3s;pointer-events:auto}
+.orbit.open .item{opacity:1;transform:scale(1)}
+.orbit .item svg{width:20px;height:20px;color:var(--moss-600)}
+.orbit .item .ang{position:absolute;left:50%;top:50%}
+.orbit .item .pos{transform-origin:0 0}
+
+/* ============ 文案与操作 ============ */
+.caption{position:absolute;left:26px;right:26px;bottom:118px;z-index:5;text-align:center;
+  pointer-events:none}
+.caption .k{font-size:12px;font-weight:700;letter-spacing:.1em;color:var(--moss-600);
+  text-transform:uppercase;margin-bottom:7px}
+.caption .t{font-family:var(--font-d);font-size:calc(26px*var(--scale));font-weight:800;
+  letter-spacing:-.03em;line-height:1.2;color:var(--ink-900)}
+.caption .d{font-size:calc(15px*var(--scale));line-height:1.6;color:var(--ink-500);margin-top:8px}
+.action-zone{position:absolute;left:24px;right:24px;bottom:26px;z-index:5}
+.cta{width:100%;min-height:60px;border:0;font-family:var(--font-b);
+  font-size:calc(18px*var(--scale));font-weight:700;cursor:pointer;
+  display:flex;align-items:center;justify-content:center;gap:10px;
+  transition:transform .2s var(--ease),box-shadow .3s var(--ease)}
+.cta:active{transform:scale(.975)}
+.cta svg{width:20px;height:20px}
+.cta-main{background:var(--moss-600);color:#fff;border-radius:20px 26px 18px 24px;
+  box-shadow:0 10px 26px rgba(56,116,71,.24)}
+.cta-quiet{background:var(--surface);color:var(--ink-800);border:1px solid var(--line);
+  border-radius:26px 20px 24px 18px}
+.brandline{position:absolute;left:50%;transform:translateX(-50%);top:14px;z-index:6;display:flex;align-items:center;gap:9px}
+.brandline svg{width:22px;height:22px;color:var(--moss-700)}
+.brandline span{font-family:var(--font-d);font-size:15px;font-weight:700;letter-spacing:-.01em}
+.vein-btn{position:absolute;right:16px;top:12px;z-index:7;width:44px;height:44px;border:1px solid var(--line);
+  background:var(--surface);border-radius:16px 22px 14px 20px;display:grid;place-items:center;cursor:pointer}
+.vein-btn svg{width:20px;height:20px;color:var(--moss-700)}
+
+/* ============ 授权仪式 ============ */
+.ritual{position:absolute;inset:0;z-index:20;background:rgba(12,23,16,.55);
+  backdrop-filter:blur(7px);display:flex;flex-direction:column;align-items:center;
+  justify-content:center;padding:28px;opacity:0;pointer-events:none;transition:opacity .45s var(--ease)}
+.ritual.open{opacity:1;pointer-events:auto}
+.ritual svg.ring{width:190px;height:190px;margin-bottom:26px}
+.ritual .q{font-family:var(--font-d);font-size:calc(25px*var(--scale));font-weight:800;
+  color:#fff;text-align:center;line-height:1.28;letter-spacing:-.02em}
+.ritual .h{font-size:calc(14px*var(--scale));color:var(--night-muted);margin:10px 0 30px;text-align:center}
+.ritual .opts{width:100%;display:flex;flex-direction:column;gap:12px}
+.ritual .opt{min-height:58px;border:0;border-radius:18px 24px 16px 22px;font-family:var(--font-b);
+  font-size:16px;font-weight:700;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:9px;
+  transition:transform .2s var(--ease)}
+.ritual .opt:active{transform:scale(.97)}
+.ritual .opt svg{width:19px;height:19px}
+.ritual .opt.gold{background:var(--gold);color:#1C1508}
+.ritual .opt.plain{background:rgba(255,255,255,.94);color:var(--ink-900)}
+.ritual .deny{background:transparent;border:0;color:var(--night-muted);font-size:14px;
+  margin-top:6px;cursor:pointer;font-family:var(--font-b)}
+
+/* ============ 协助中 ============ */
+.liveview{position:absolute;inset:0;z-index:15;display:none;flex-direction:column;
+  background:var(--night);color:var(--night-ink)}
+.phase-live .liveview{display:flex}
+.liveview .bgimg{position:absolute;inset:0}
+.liveview .bgimg img{width:100%;height:100%;object-fit:cover;opacity:.34}
+.liveview .ui{position:relative;z-index:1;flex:1;display:flex;flex-direction:column;padding:8px 18px 18px}
+.live-top{display:flex;align-items:center;gap:9px;padding:6px 0 14px}
+.live-top .st{flex:1}
+.live-top b{font-family:var(--font-d);font-size:17px;display:block;letter-spacing:-.01em}
+.live-top small{font-size:12px;color:var(--night-muted)}
+.live-top .end{border:0;background:var(--clay);color:#fff;height:42px;padding:0 17px;
+  border-radius:18px 22px 16px 20px;font-weight:700;font-size:14px;cursor:pointer;font-family:var(--font-b)}
+.screen-view{flex:1;border-radius:26px 34px 28px 30px;overflow:hidden;position:relative;
+  background:#E8EEE6;min-height:400px}
+.screen-view img{width:100%;height:100%;object-fit:cover;display:block}
+.live-badge{position:absolute;left:12px;top:12px;background:rgba(12,23,16,.8);color:#fff;
+  font-size:12px;padding:7px 11px;border-radius:99px;backdrop-filter:blur(8px)}
+.ink-ring{position:absolute;border:3px solid var(--gold);border-radius:50%;
+  box-shadow:0 0 0 3px rgba(255,255,255,.65)}
+.ink-ring.r1{left:11%;top:20%;width:64%;height:17%}
+.ink-ring.r2{left:55%;top:47%;width:13%;height:11%;border-color:var(--moss-400)}
+.grow{position:absolute;left:44%;top:36%;width:0;height:0;border-left:3px solid var(--moss-400);
+  animation:growline 2.2s var(--ease) infinite alternate}
+@keyframes growline{from{width:0;height:0}to{width:74px;height:56px}}
+/* 触须工具：从右缘长出来 */
+.tendrils{position:absolute;right:0;top:50%;transform:translateY(-50%);z-index:3;
+  display:flex;flex-direction:column;gap:9px;padding-right:0}
+.tendril{width:54px;height:56px;border:0;cursor:pointer;color:#C6D6C8;
+  background:rgba(28,46,34,.94);border-radius:26px 0 0 26px;padding:0 8px 0 10px;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;
+  font-size:10px;font-family:var(--font-b);transition:transform .25s var(--ease)}
+.tendril:hover{transform:translateX(-4px)}
+.tendril.on{background:var(--gold);color:#1C1508}
+.tendril svg{width:19px;height:19px}
+
+/* ============ 长辈视角 ============ */
+.elder{position:absolute;inset:0;background:var(--night);color:var(--night-ink);
+  display:flex;flex-direction:column;align-items:center;justify-content:center;
+  padding:34px;text-align:center}
+.elder .who{font-size:13px;color:var(--night-muted);letter-spacing:.12em;margin-bottom:16px}
+.elder .ask{font-family:var(--font-d);font-size:calc(31px*var(--scale));font-weight:800;
+  line-height:1.3;letter-spacing:-.02em;margin-bottom:12px}
+.elder .assure{font-size:calc(15px*var(--scale));color:var(--night-muted);line-height:1.7;
+  margin-bottom:40px;max-width:30ch}
+.allow-circle{width:150px;height:150px;border-radius:46% 54% 48% 52%;background:var(--moss-500);
+  border:0;color:#fff;font-family:var(--font-d);font-size:22px;font-weight:800;cursor:pointer;
+  display:grid;place-items:center;margin-bottom:26px;position:relative;
+  box-shadow:0 14px 40px rgba(78,143,92,.4);transition:transform .2s var(--ease)}
+.allow-circle:active{transform:scale(.94)}
+.allow-circle::before{content:"";position:absolute;inset:-14px;border-radius:inherit;
+  border:2px solid var(--moss-500);opacity:.5;animation:breathe 4s ease-in-out infinite}
+.elder .quiet{background:transparent;border:0;color:var(--night-muted);font-size:15px;
+  cursor:pointer;font-family:var(--font-b);padding:12px}
+
+/* ============ 叶脉面板 ============ */
+.veins{position:absolute;inset:0;z-index:25;display:flex;justify-content:flex-end;
+  pointer-events:none}
+.veins .sheet{width:82%;background:rgba(12,23,16,.92);backdrop-filter:blur(10px);
+  color:var(--night-ink);padding:26px 24px;transform:translateX(105%);
+  transition:transform .5s var(--ease);display:flex;flex-direction:column;pointer-events:auto;
+  border-radius:34px 0 0 40px}
+.veins.open .sheet{transform:translateX(0)}
+.veins h3{font-family:var(--font-d);font-size:19px;margin-bottom:4px}
+.veins .vh{font-size:12px;color:var(--night-muted);margin-bottom:22px}
+.vrow{display:flex;align-items:center;gap:11px;padding:14px 0;border-bottom:1px solid var(--night-line)}
+.vrow .ic{width:36px;height:36px;background:rgba(78,143,92,.16);color:var(--moss-300);
+  border-radius:14px 18px 12px 16px;display:grid;place-items:center;flex:none}
+.vrow .ic svg{width:18px;height:18px}
+.vrow .tx{flex:1}.vrow b{font-size:15px;display:block}
+.vrow small{font-size:12px;color:var(--night-muted)}
+.vrow .val{font-size:12px;color:var(--night-muted)}
+
+.notes h2{font-family:var(--font-d);font-size:20px;letter-spacing:-.02em;margin-bottom:5px}
+.notes .tag{display:inline-block;font-size:11px;font-weight:700;letter-spacing:.08em;
+  color:var(--moss-700);background:var(--moss-100);padding:5px 11px;border-radius:999px;margin-bottom:12px}
+.notes h3{font-size:12px;color:var(--ink-500);letter-spacing:.07em;text-transform:uppercase;margin:18px 0 7px}
+.notes p,.notes li{font-size:13px;line-height:1.8;color:var(--ink-700)}
+.notes ul{padding-left:18px}.notes li{margin-bottom:6px}
+.notes code{background:var(--paper-2);padding:1px 5px;border-radius:4px;font-size:11px}
+.a11y{background:var(--moss-50);border:1px solid var(--moss-200);border-radius:18px;
+  padding:13px 15px;margin-top:16px}
+.a11y b{font-size:12px;color:var(--moss-700)}
+.a11y p{font-size:12px;color:var(--moss-800);margin-top:4px}
+
+/* ============ 新春元素 ============ */
+.lanterns{position:absolute;left:0;right:0;top:0;z-index:7;pointer-events:none;height:120px}
+.lantern{position:absolute;animation:sway 4.2s ease-in-out infinite;transform-origin:top center}
+.lantern.l1{left:18px;width:52px}
+.lantern.l2{right:70px;top:-8px;width:42px;animation-delay:1.3s;animation-duration:5s}
+.lantern svg{width:100%;display:block}
+@keyframes sway{0%,100%{transform:rotate(-2.5deg)}50%{transform:rotate(2.5deg)}}
+.fu-mark{position:absolute;font-family:var(--font-b);font-weight:900;color:var(--gold);
+  opacity:.10;pointer-events:none;user-select:none}
+.ink-ring.r1{border-color:var(--gold)}
+.ink-ring.r2{border-color:var(--gold-soft)}
+.cta-main{background:var(--moss-600);box-shadow:0 0 0 1.5px var(--gold) inset,0 10px 26px rgba(176,33,31,.30)}
+.cta-main::after{content:"";flex:none;width:6px;height:6px;margin-left:-4px;border-radius:50%;
+  background:var(--gold);opacity:.9}
+.tendril.on{background:var(--gold);color:#3A2A05}
+.tendril{background:rgba(38,20,15,.94)}
+.live-top .end{background:var(--gold);color:#3A2A05}
+.allow-circle{background:var(--moss-600);box-shadow:0 0 0 2px var(--gold) inset,0 14px 40px rgba(176,33,31,.42)}
+.allow-circle::before{border-color:var(--gold)}
+.ritual .opt.gold{background:var(--gold);color:#3A2A05}
+.veins .sheet{background:rgba(28,15,11,.94);border-left:1.5px solid var(--gold)}
+.vrow .ic{background:rgba(212,160,23,.14);color:var(--gold)}
+.vrow .ic svg{color:var(--gold)}
+.allow-circle .fu{font-family:var(--font-b);font-weight:900}
+.petals{position:absolute;inset:0;z-index:4;pointer-events:none;overflow:hidden}
+.petal{position:absolute;width:14px;height:14px;opacity:.75;animation:fall linear infinite}
+@keyframes fall{0%{transform:translateY(-16px) rotate(0)}100%{transform:translateY(780px) rotate(320deg)}}
+
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div class="workbench">
+  <div class="topbar">
+    <div class="brand">
+      <div class="brand-mark" style="background:var(--moss-600)">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--gold)" stroke-width="1.9" stroke-linecap="round">
+          <ellipse cx="12" cy="11" rx="7" ry="8"/><path d="M12 3v2M12 17v4"/><circle cx="12" cy="11" r="1" fill="var(--gold)" stroke="none"/>
+        </svg>
+      </div>
+      <div><h1>牵丝 · 新春版</h1><p>红绳牵两端 · 金线报平安 · 中国年主题</p></div>
+    </div>
+    <label class="toggle">长辈模式 <input type="checkbox" id="elderToggle"></label>
+  </div>
+
+  <div class="tabs" role="tablist">
+    <button class="tab" data-screen="thread" aria-selected="true">丝线 · 可玩流程</button>
+    <button class="tab" data-screen="elder" aria-selected="false">长辈视角</button>
+    <button class="tab" data-screen="veins" aria-selected="false">叶脉面板</button>
+  </div>
+
+  <div class="layout">
+    <aside class="panel">
+      <h2>范式说明</h2>
+      <p class="sub">旧范式的本质是「页面堆叠」：首页 → 按钮页 → 看屏页。牵丝把整个 App 折叠成<b>一张画布上的一根丝线</b>，流程不是跳页，而是丝线的相位变化。</p>
+      <div class="group">
+        <div class="group-title">丝线相位（可点击体验）</div>
+        <div class="phase-list" id="phaseList">
+          <div class="phase-item" data-phase="idle"><span class="sw" style="background:var(--ink-300)"></span>待命 · 丝线灰暗断续</div>
+          <div class="phase-item" data-phase="waiting"><span class="sw" style="background:var(--moss-500)"></span>请求 · 朱红缓流</div>
+          <div class="phase-item" data-phase="ritual"><span class="sw" style="background:var(--gold-soft)"></span>仪式 · 流光扫过</div>
+          <div class="phase-item" data-phase="live"><span class="sw" style="background:var(--gold)"></span>协助 · 金光奔流</div>
+          <div class="phase-item" data-phase="end"><span class="sw" style="background:var(--line)"></span>结束 · 缓缓褪色</div>
+        </div>
+        <p class="demo-hint" style="margin-top:14px">也可以直接在手机里玩：点「发起协助」走完整个流程，点妈妈呼吸体弹环形菜单。</p>
+      </div>
+      <div class="group">
+        <div class="group-title">为什么这是范式级</div>
+        <p class="token-note">
+          <b>删除了首页</b>：状态即界面。<br>
+          <b>删除了页面跳转</b>：流程是同一根线的相位。<br>
+          <b>删除了按钮列表</b>：操作长在呼吸体周围的环上。<br>
+          <b>删除了底部工具坞</b>：工具从屏幕右缘像触须一样长出来。
+        </p>
+      </div>
+      <div class="group" style="margin-bottom:0">
+        <div class="group-title">技术</div>
+        <p class="token-note">
+          SVG path 丝线 + <code>stroke-dashoffset</code> 流动；光点用 <code>animateMotion</code> 沿路径运动；
+          全部动画仅动 transform / opacity / dashoffset，60fps；尊重 <code>prefers-reduced-motion</code>。
+        </p>
+      </div>
+    </aside>
+
+    <div class="stage">
+      <div class="phone">
+        <div class="statusbar"><span>9:41</span><div class="notch"></div><span>●●● ▰</span></div>
+        <div class="stage-area" id="stage"></div>
+      </div>
+    </div>
+
+    <aside class="panel notes" id="notes"></aside>
+  </div>
+</div>
+
+<script>
+const I=(n,size=20)=>{
+  const s=`width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"`;
+  const p={
+    eye:`<path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/>`,
+    hand:`<path d="M9 11V5a1.5 1.5 0 013 0v6"/><path d="M12 11V4a1.5 1.5 0 013 0v7"/><path d="M15 11V6a1.5 1.5 0 013 0v6c0 5-2.5 9-7 9s-6-2-8-6l2-3 2 2"/>`,
+    chat:`<path d="M21 12a8 8 0 01-8 8H5l-2 2V12a8 8 0 018-8h2a8 8 0 018 8z"/>`,
+    unlink:`<path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7"/><path d="M3 3l18 18"/>`,
+    arrow:`<path d="M5 12h14M13 6l6 6-6 6"/>`,
+    check:`<path d="M20 6L9 17l-5-5"/>`,
+    full:`<path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5"/>`,
+    pen:`<path d="M15 5l4 4"/><path d="M4 20l4.5-1 10-10a2.1 2.1 0 00-3-3l-10 10L4 20z"/>`,
+    circle:`<circle cx="12" cy="12" r="9"/>`,
+    arrow2:`<path d="M5 12h14M13 6l6 6-6 6"/>`,
+    pointer:`<circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="8"/>`,
+    undo:`<path d="M9 7L4 12l5 5"/><path d="M4 12h10a6 6 0 010 12h-3"/>`,
+    more:`<circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/>`,
+    gear:`<circle cx="12" cy="12" r="3"/><path d="M19 12a7 7 0 00-.1-1l2-1.5-2-3.4-2.3 1a7 7 0 00-1.7-1L14.6 3h-4l-.3 2.1a7 7 0 00-1.7 1l-2.3-1-2 3.4 2 1.5a7 7 0 000 2l-2 1.5 2 3.4 2.3-1a7 7 0 001.7 1l.3 2.1h4l.3-2.1a7 7 0 001.7-1l2.3 1 2-3.4-2-1.5c.1-.3.1-.6.1-1z"/>`,
+    server:`<rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/>`,
+    bolt:`<path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/>`,
+    update:`<path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><path d="M7 10l5 5 5-5M12 15V3"/>`,
+    bell:`<path d="M18 8a6 6 0 10-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9z"/>`,
+    info:`<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>`,
+    shield:`<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>`
+  };
+  return `<svg ${s}>${p[n]||p.info}</svg>`;
+};
+
+/* 丝线路径：从我的呼吸体到妈妈的呼吸体 */
+const KAI=`"Kaiti SC","KaiTi","STKaiti",serif`;
+const THREAD="M 128 468 C 152 398 128 340 172 288 S 254 206 294 174";
+const ME={x:128,y:468},MOM={x:294,y:174};
+const DISP={x:1,y:818/776};
+const blobPath=(r)=>`M ${-r*0.38} ${-r*0.86} C ${r*0.14} ${-r*1.04} ${r*0.76} ${-r*0.84} ${r*0.84} ${-r*0.34}
+ C ${r*0.92} ${r*0.18} ${r*0.6} ${r*0.78} ${r*0.06} ${r*0.86}
+ C ${-r*0.5} ${r*0.94} ${-r*0.92} ${r*0.56} ${-r*0.88} ${-r*0.04}
+ C ${-r*0.85} ${-r*0.55} ${-r*0.82} ${-r*0.72} ${-r*0.38} ${-r*0.86} Z`;
+
+const LANTERN=`<svg viewBox="0 0 60 86">
+    <path d="M30 0v7" stroke="#A87B10" stroke-width="2"/>
+    <rect x="21" y="7" width="18" height="5" rx="2" fill="#D4A017"/>
+    <ellipse cx="30" cy="33" rx="21" ry="25" fill="#C43D2B" stroke="#A87B10" stroke-width="1.6"/>
+    <path d="M12 26 Q30 19 48 26 M11 34 H49 M12 42 Q30 49 48 42" stroke="#A87B10" stroke-width="1.1" fill="none" opacity=".75"/>
+    <text x="30" y="41" text-anchor="middle" font-size="17" fill="#F2DFAE" font-weight="900">福</text>
+    <rect x="22" y="57" width="16" height="5" rx="2" fill="#D4A017"/>
+    <path d="M25 62v12M30 62v15M35 62v12" stroke="#D4A017" stroke-width="1.6"/>
+  </svg>`;
+const PETAL=`<svg viewBox="0 0 14 14"><path d="M7 1C9 3 12 5 12 8a5 5 0 01-10 0C2 5 5 3 7 1z" fill="#EC9E82"/></svg>`;
+const PETALS=[8,22,37,51,66,80,93].map((l,i)=>
+  `<span class="petal" style="left:${l}%;animation-duration:${6+i*0.9}s;animation-delay:-${i*1.4}s;
+   top:${-20-i*12}px">${PETAL}</span>`).join("");
+let phase="idle", orbitOpen=false;
+
+function threadSvg(){
+  return `<svg class="thread-svg" viewBox="0 0 400 776" preserveAspectRatio="none">
+    <path class="thread-base" d="${THREAD}"/>
+    <path id="tp" class="thread" d="${THREAD}"/>
+    <path class="thread-glow" d="${THREAD}"/>
+    <circle class="pulse-dot" r="5"><animateMotion dur="3.4s" repeatCount="indefinite" path="${THREAD}"/></circle>
+    <g class="body me" transform="translate(${ME.x},${ME.y})">
+      <path class="blob breathe-slow" d="${blobPath(58)}"/>
+      <text class="tag" text-anchor="middle" y="-6" font-size="17">我</text>
+      <text class="sub" text-anchor="middle" y="18">帮助方</text>
+    </g>
+    <g class="body mom" id="momBody" transform="translate(${MOM.x},${MOM.y})">
+      <path class="blob breathe" d="${blobPath(70)}"/>
+      <circle class="ripple" r="80"/>
+      <text class="tag" text-anchor="middle" y="-4" font-size="19">妈妈</text>
+      <text class="sub" text-anchor="middle" y="20" id="momSub">在线</text>
+    </g>
+  </svg>`;
+}
+
+const CAPTIONS={
+  idle:{k:"待命",t:"丝线静静连着你和妈妈",d:"对方还没上线，上线后丝线会亮起来。"},
+  waiting:{k:"请求已送达",t:"等妈妈点头",d:"丝线在流动，说明请求正在路上。不想等可以随时取消。"},
+  ritual:{k:"共享授权",t:"让妈妈决定\n你看到多少",d:null},
+  live:{k:"协助中",t:"你们连成了一条线",d:"金色的线在流动，标注会实时出现在对方屏幕上。"},
+  end:{k:"已结束",t:"丝线轻轻松开了",d:"权限已收回，下一秒回到待命。"}
+};
+
+const NOTES={
+  thread:{tag:"新春 · 红绳牵两端",title:"红绳连两家",body:
+    `<p>没有首页、没有页面跳转。整个 App 是一张画布：<b>一根红绳</b>连着「我」和「妈妈」两枚金边印章。红绳的<b>颜色、粗细、流速</b>就是全部状态，协助时化作金线，像拜年时点亮的一串灯笼。</p>
+     <p>点妈妈的呼吸体，操作以<b>环形</b>弹出；点底部按钮，丝线进入下一个相位。</p>`,
+    list:["待命：淡红虚线 · 请求：朱红缓流 · 协助：金线奔流 · 结束：缓缓褪色",
+      "环形菜单取代按钮列表，操作长在关系周围",
+      "授权是流光仪式，不是一张确认弹窗"],
+    a11y:"相位变化同时改文字（caption）；动画仅动 transform/opacity/dashoffset；尊重 prefers-reduced-motion；按钮热区 ≥ 60px"},
+  elder:{tag:"被协助方视角",title:"长辈看到什么",
+    body:`<p>长辈那台手机上没有工具栏、没有状态卡。背景是一枚巨大的<b>福字水印</b>，按钮做成<b>红包金边</b>样式，底部一行新春祝语。只有一句话、一个会呼吸的「允许」圆，和一句承诺：<b>随时可以拒绝</b>。</p>
+      <p>允许圆的不规则形状与呼吸动画，传达「这是活的、可控的」，而不是系统弹窗那种冰冷确认。</p>`,
+    list:["一句话说清对方要做什么","承诺句式降低焦虑","允许 150px，长辈模式更大"],
+    a11y:"允许圆有焦点环与语义；文字对比 ≥ 4.5:1；呼吸动画 4s 温和，尊重减弱动效"},
+  veins:{tag:"系统面板",title:"叶脉 · 新春",
+    body:`<p>设置不再是一个「页面」，而是从右缘<b>像叶脉一样滑出</b>的半透明面板。主画布永远在，系统操作只是浮层。</p>`,
+    list:["半透明深绿玻璃，与丝线同源","分组用细线，不用卡片","关闭后丝线仍在原处流动"],
+    a11y:"面板可关闭；行高 ≥ 56px；文字对比达标"}
+};
+
+function setPhase(ph){
+  phase=ph;
+  const st=document.getElementById("stage");
+  st.className="stage-area phase-"+ph;
+  st.querySelector(".thread-svg")?.remove();
+  st.insertAdjacentHTML("afterbegin",threadSvg());
+  const cap=st.querySelector(".caption");
+  const c=CAPTIONS[ph];
+  cap.innerHTML=`<div class="k">${c.k}</div><div class="t">${c.t.replace("\n","<br>")}</div>${c.d?`<div class="d">${c.d}</div>`:""}`;
+  const az=st.querySelector(".action-zone");
+  az.innerHTML=actionFor(ph);
+  bindActions();
+  document.querySelectorAll(".phase-item").forEach(it=>
+    it.dataset.active=String(it.dataset.phase===ph));
+  document.querySelectorAll("#notes").forEach(()=>{});
+}
+function actionFor(ph){
+  if(ph==="idle") return `<button class="cta cta-main" data-go="waiting">${I("arrow")} 发起协助</button>`;
+  if(ph==="waiting") return `<button class="cta cta-quiet" data-go="idle">取消请求</button>`;
+  if(ph==="end") return `<button class="cta cta-main" data-go="idle">回到待命</button>`;
+  return "";
+}
+function bindActions(){
+  document.querySelectorAll("[data-go]").forEach(b=>b.onclick=()=>{
+    const g=b.dataset.go;
+    if(g==="waiting") setPhase("waiting");
+    else if(g==="idle") setPhase("idle");
+  });
+  const mom=document.getElementById("momBody");
+  if(mom) mom.onclick=(e)=>{e.stopPropagation();toggleOrbit();};
+}
+
+function toggleOrbit(){
+  const st=document.getElementById("stage");
+  let orbit=st.querySelector(".orbit");
+  if(orbit && orbitOpen){orbit.remove();orbitOpen=false;return}
+  if(orbit) orbit.remove();
+  const items=[
+    {n:"看屏",i:"eye",a:210},{n:"代操作",i:"hand",a:150},
+    {n:"消息",i:"chat",a:262},{n:"解除",i:"unlink",a:318}
+  ];
+  const R=118;
+  const html=items.map((it,idx)=>{
+    const x=MOM.x+Math.cos(it.a*Math.PI/180)*R;
+    const y=MOM.y*DISP.y+Math.sin(it.a*Math.PI/180)*R;
+    const delay=idx*55;
+    return `<button class="item" style="left:${x}px;top:${y}px;transition-delay:${delay}ms" data-item="${it.n}">
+      ${I(it.i)}<span>${it.n}</span></button>`;
+  }).join("");
+  st.insertAdjacentHTML("beforeend",`<div class="orbit">${html}</div>`);
+  requestAnimationFrame(()=>st.querySelector(".orbit").classList.add("open"));
+  orbitOpen=true;
+  st.querySelectorAll(".orbit .item").forEach(b=>b.onclick=(e)=>{
+    e.stopPropagation();
+    const n=b.dataset.item;
+    if(n==="看屏"||n==="代操作") openRitual(n);
+    else {st.querySelector(".orbit")?.remove();orbitOpen=false;}
+  });
+}
+function openRitual(mode){
+  const st=document.getElementById("stage");
+  st.querySelector(".orbit")?.remove();orbitOpen=false;
+  st.insertAdjacentHTML("beforeend",`<div class="ritual open">
+    <svg class="ring" viewBox="0 0 200 200">
+      <path d="M100 26 C 138 20 168 52 166 92 C 164 132 132 162 96 160 C 60 158 34 128 38 92 C 42 56 66 32 100 26 Z"
+        fill="none" stroke="var(--gold)" stroke-width="4" stroke-linecap="round"
+        stroke-dasharray="14 10" style="animation:flow 2s linear infinite"/>
+      <circle cx="100" cy="100" r="56" fill="rgba(201,151,58,.14)"/>
+    </svg>
+    <div class="q" style="text-shadow:0 2px 12px rgba(0,0,0,.4)">让妈妈决定<br>你看到多少</div>
+    <div class="h">${mode==="代操作"?"代操作需要额外允许，任何时刻都能收回":"只看屏幕，不动她的手机。新年快乐"}</div>
+    <div class="opts">
+      <button class="opt gold" data-live="1">${I("check")} 允许${mode==="代操作"?"并代操作":"共享屏幕"}</button>
+      <button class="opt plain" data-live="1">${I("eye")} 只看屏幕</button>
+    </div>
+    <button class="deny">这会儿不方便，拒绝</button>
+  </div>`);
+  st.querySelectorAll(".ritual .opt").forEach(o=>o.onclick=()=>{
+    st.querySelector(".ritual")?.remove();
+    setPhase("live");
+  });
+  st.querySelector(".ritual .deny").onclick=()=>{st.querySelector(".ritual")?.remove();setPhase("idle")};
+}
+function bindStageClicks(){
+  document.getElementById("stage").addEventListener("click",e=>{
+    const ov=e.target.closest(".ritual,.orbit .item,#momBody");
+    if(!ov){document.querySelector(".orbit")?.remove();orbitOpen=false}
+  });
+}
+function renderThread(){
+  const st=document.getElementById("stage");
+  st.className="stage-area phase-"+(phase||"idle");
+  st.innerHTML=threadSvg()+
+    `<div class="brandline"><span style="font-family:var(--font-b);font-weight:900;color:var(--moss-700)">牵丝</span><span style="font-size:11px;color:var(--gold-deep);font-weight:700;letter-spacing:.2em">新 春</span></div>
+    <div class="lanterns">
+      <div class="lantern l1">${LANTERN}</div>
+      <div class="lantern l2">${LANTERN}</div>
+    </div>
+    <div class="fu-mark" style="right:10px;bottom:96px;font-size:120px;font-family:var(--font-b)">福</div>
+    <div class="petals">${PETALS}</div>
+    <div class="vein-btn" data-veins="1">${I("gear")}</div>
+    <div class="caption"></div><div class="action-zone"></div>
+    <div class="liveview">
+      <div class="bgimg"><img src="assets/live-organic.webp" alt="被协助方画面"></div>
+      <div class="ui">
+        <div class="live-top"><div class="st"><b>正在看屏</b><small>加密直连 · 03:24</small></div><button class="end">结束</button></div>
+        <div class="screen-view">
+          <img class="screen-shot" src="assets/hero-organic.webp" alt="画面示意">
+          <div class="live-badge">画面流畅 · 18 毫秒</div>
+          <div class="ink-ring r1"></div><div class="ink-ring r2"></div><div class="grow"></div>
+        </div>
+        <div class="tendrils">
+          <button class="tendril on">${I("pen",19)}<span>画笔</span></button>
+          <button class="tendril">${I("circle",19)}<span>圆圈</span></button>
+          <button class="tendril">${I("arrow2",19)}<span>箭头</span></button>
+          <button class="tendril">${I("pointer",19)}<span>指示</span></button>
+          <button class="tendril">${I("undo",19)}<span>撤销</span></button>
+          <button class="tendril">${I("more",19)}<span>更多</span></button>
+        </div>
+      </div>
+    </div>`;
+  st.querySelector(".vein-btn").onclick=e=>{e.stopPropagation();render("veins")};
+  st.querySelector(".end").onclick=e=>{e.stopPropagation();setPhase("end")};
+  setPhase(phase||"idle");bindStageClicks();
+}
+function render(key){
+  const st=document.getElementById("stage");
+  if(key==="thread"){
+    st.style.display="";
+    renderThread();
+  }else if(key==="elder"){
+    st.style.display="";
+    st.className="stage-area";
+    st.innerHTML=`<div class="elder">
+      <div class="fu-mark" style="left:50%;top:44%;transform:translate(-50%,-50%);font-size:210px;opacity:.14">福</div>
+      <div class="who">儿子 · 请求协助</div>
+      <div class="ask">儿子想看看<br>你的屏幕</div>
+      <div class="assure">看完随时结束。不想让看，随时可以拒绝；遇到密码和付款页面，会自动挡住。</div>
+      <button class="allow-circle"><span class="fu">允许</span></button>
+      <button class="quiet">只看屏幕，不允许操作</button>
+      <div class="who" style="margin-top:26px;color:var(--gold);letter-spacing:.2em">新春快乐 · 蛇年大吉</div>
+    </div>`;
+  }else{
+    st.style.display="";
+    st.className="stage-area";
+    st.innerHTML=`<div class="veins open"><div class="sheet">
+      <h3>叶脉</h3><div class="vh">系统设置 · 从右缘长出来</div>
+      <div class="vrow"><div class="ic">${I("server",18)}</div><div class="tx"><b>测试服务器连接</b><small>检查是否能连上中转</small></div><div class="val">已连接</div></div>
+      <div class="vrow"><div class="ic">${I("bolt",18)}</div><div class="tx"><b>视频连接方式</b><small>优先直连，失败走中继</small></div><div class="val">自动</div></div>
+      <div class="vrow"><div class="ic">${I("update",18)}</div><div class="tx"><b>应用更新</b><small>检查新版本</small></div><div class="val">已是最新</div></div>
+      <div class="vrow"><div class="ic">${I("bell",18)}</div><div class="tx"><b>通知权限</b><small>接收请求与提醒</small></div><div class="val">已开启</div></div>
+      <div class="vrow"><div class="ic">${I("shield",18)}</div><div class="tx"><b>隐私说明</b><small>数据如何被处理</small></div><div class="val">详情</div></div>
+    </div></div>`;
+  }
+  const n=NOTES[key];
+  document.getElementById("notes").innerHTML=`
+    <span class="tag">${n.tag}</span><h2>${n.title}</h2>
+    <h3>设计要点</h3><p>${n.body}</p>
+    <h3>细节</h3><ul>${n.list.map(x=>`<li>${x}</li>`).join("")}</ul>
+    <div class="a11y"><b>无障碍</b><p>${n.a11y}</p></div>`;
+  document.querySelectorAll(".tab").forEach(t=>t.setAttribute("aria-selected",String(t.dataset.screen===key)));
+}
+document.querySelectorAll(".tab").forEach(t=>t.addEventListener("click",()=>render(t.dataset.screen)));
+document.querySelectorAll(".phase-item").forEach(it=>it.addEventListener("click",()=>{
+  document.querySelector('.tab[data-screen="thread"]').click();
+  setPhase(it.dataset.phase);
+}));
+document.getElementById("elderToggle").addEventListener("change",e=>{
+  document.documentElement.style.setProperty("--scale",e.target.checked?"1.3":"1");
+});
+render("thread");
+</script>
+</body>
+</html>

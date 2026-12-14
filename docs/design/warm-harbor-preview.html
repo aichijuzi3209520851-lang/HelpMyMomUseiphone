@@ -1,0 +1,677 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>远程协助 · 暖港设计系统 v1.0</title>
+<style>
+/* ============ 设计令牌 · Warm Harbor ============ */
+:root{
+  /* 品牌主色 · 陶土珊瑚（完整色阶） */
+  --p50:#FEF3EC; --p100:#FCE4D6; --p200:#F9C9AE; --p300:#F4A77F;
+  --p400:#EC8050; --p500:#E4572E; --p600:#C2431F; --p700:#9C3518;
+  --p800:#782A14; --p900:#5B2010;
+
+  /* 中性暖灰 */
+  --n0:#FFFFFF; --n50:#FCFAF6; --n100:#F7F4EE; --n200:#EDE7DE;
+  --n300:#D9D1C4; --n400:#B5AA9D; --n500:#8A8074; --n600:#6E655A;
+  --n700:#4A433A; --n800:#2E2820; --n900:#1F1B16;
+
+  /* 角色副色 · 被协助方用石板蓝 */
+  --s50:#EEF3F7; --s100:#DCE8F0; --s300:#8FAEC6; --s500:#4E7291;
+  --s600:#33506B; --s700:#263E54;
+
+  /* 语义色 */
+  --ok:#1F7A52; --ok-bg:#E7F4ED; --ok-line:#B7DECB;
+  --warn:#926400; --warn-bg:#FBF1DC; --warn-line:#EAD3A0;
+  --danger:#B3261E; --danger-bg:#FCEAE7; --danger-line:#F0C4BF;
+  --info:#33506B; --info-bg:#EEF3F7; --info-line:#C4D8E6;
+
+  /* 排版 */
+  --font:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  --fs-display:34px; --fs-h1:28px; --fs-h2:22px; --fs-h3:18px;
+  --fs-body:17px; --fs-caption:14px; --fs-tiny:12px;
+
+  /* 间距 · 4dp 基准 */
+  --sp1:4px; --sp2:8px; --sp3:12px; --sp4:16px; --sp5:20px;
+  --sp6:24px; --sp8:32px; --sp10:40px; --sp12:48px;
+
+  /* 圆角与阴影 */
+  --r-card:24px; --r-row:16px; --r-pill:999px; --r-sheet:28px;
+  --sh-1:0 1px 2px rgba(31,27,22,.05),0 2px 8px rgba(31,27,22,.04);
+  --sh-2:0 4px 16px rgba(31,27,22,.08);
+  --sh-3:0 12px 32px rgba(31,27,22,.14);
+
+  --ease:cubic-bezier(.16,1,.3,1);
+  --scale:1;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:var(--font);background:#EAE5DB;color:var(--n900);
+  -webkit-font-smoothing:antialiased;min-height:100vh}
+
+/* ============ 工作台 ============ */
+.workbench{max-width:1440px;margin:0 auto;padding:24px}
+.topbar{display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin-bottom:20px}
+.brand{display:flex;align-items:center;gap:12px;margin-right:auto}
+.brand-mark{width:40px;height:40px;border-radius:12px;background:var(--p600);
+  display:grid;place-items:center;box-shadow:var(--sh-1)}
+.brand-mark svg{width:24px;height:24px}
+.brand h1{font-size:20px;letter-spacing:-.02em}
+.brand p{font-size:13px;color:var(--n600)}
+
+.tabs{display:flex;gap:6px;flex-wrap:wrap;background:var(--n0);padding:6px;
+  border-radius:14px;box-shadow:var(--sh-1)}
+.tab{border:0;background:transparent;font-family:var(--font);font-size:13px;
+  color:var(--n600);padding:9px 14px;border-radius:10px;cursor:pointer;
+  transition:all .2s var(--ease);white-space:nowrap}
+.tab:hover{background:var(--n100);color:var(--n900)}
+.tab[aria-selected="true"]{background:var(--n900);color:var(--n0);font-weight:600}
+.tab.role-h[data-role="helpee"][aria-selected="true"]{background:var(--s600)}
+
+.toggle{display:flex;align-items:center;gap:9px;background:var(--n0);
+  padding:10px 14px;border-radius:12px;box-shadow:var(--sh-1);
+  font-size:13px;color:var(--n600);cursor:pointer;user-select:none}
+.toggle input{appearance:none;width:38px;height:22px;border-radius:99px;
+  background:var(--n300);position:relative;cursor:pointer;transition:background .2s}
+.toggle input::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;
+  border-radius:50%;background:#fff;transition:transform .2s var(--ease)}
+.toggle input:checked{background:var(--p600)}
+.toggle input:checked::after{transform:translateX(16px)}
+
+.layout{display:grid;grid-template-columns:minmax(0,1fr) 390px minmax(280px,1fr);
+  gap:28px;align-items:start}
+@media(max-width:1180px){.layout{grid-template-columns:1fr 390px}.notes{display:none}}
+@media(max-width:820px){.layout{grid-template-columns:1fr}.stage{order:-1}}
+
+/* ============ 左栏 · 设计系统 ============ */
+.panel{background:var(--n0);border-radius:var(--r-card);padding:24px;box-shadow:var(--sh-1)}
+.panel h2{font-size:16px;margin-bottom:6px;letter-spacing:-.01em}
+.panel .sub{font-size:13px;color:var(--n600);margin-bottom:20px;line-height:1.6}
+.group{margin-bottom:24px}
+.group-title{font-size:12px;font-weight:700;letter-spacing:.08em;color:var(--n500);
+  text-transform:uppercase;margin-bottom:10px}
+.swatches{display:grid;grid-template-columns:repeat(5,1fr);gap:6px}
+.sw{height:34px;border-radius:8px;position:relative;border:1px solid rgba(0,0,0,.05)}
+.sw span{position:absolute;top:calc(100% + 4px);left:0;font-size:10px;color:var(--n600)}
+.scale-row{display:flex;gap:4px;margin-bottom:24px}
+.type-sample{display:flex;flex-direction:column;gap:6px}
+.type-sample div{border-bottom:1px solid var(--n200);padding-bottom:6px}
+.type-sample small{color:var(--n500);font-size:11px}
+.spacing-demo{display:flex;align-items:end;gap:6px;height:46px}
+.spacing-demo i{background:var(--p300);border-radius:3px;display:block}
+.token-note{font-size:12px;color:var(--n600);line-height:1.7}
+.token-note b{color:var(--n900)}
+
+/* ============ 中栏 · 手机舞台 ============ */
+.stage{display:flex;justify-content:center}
+.phone{width:390px;height:844px;background:var(--n100);border-radius:44px;
+  box-shadow:var(--sh-3),0 0 0 10px #24211D,0 0 0 11px #3A352E;
+  overflow:hidden;position:relative;display:flex;flex-direction:column}
+.statusbar{height:44px;display:flex;align-items:center;justify-content:space-between;
+  padding:0 26px;font-size:13px;font-weight:600;color:var(--n800);flex:none}
+.statusbar .notch{width:96px;height:22px;background:#24211D;border-radius:0 0 14px 14px;
+  position:absolute;top:0;left:50%;transform:translateX(-50%)}
+.screen{flex:1;overflow-y:auto;overflow-x:hidden;padding:8px 20px 24px;
+  scrollbar-width:none}
+.screen::-webkit-scrollbar{display:none}
+
+/* ============ 右栏 · 设计说明 ============ */
+.notes h2{font-size:18px;margin-bottom:4px}
+.notes .tag{display:inline-block;font-size:11px;font-weight:700;letter-spacing:.06em;
+  color:var(--p700);background:var(--p100);padding:4px 10px;border-radius:99px;margin-bottom:14px}
+.notes h3{font-size:13px;color:var(--n500);text-transform:uppercase;letter-spacing:.07em;
+  margin:20px 0 8px}
+.notes p,.notes li{font-size:13px;line-height:1.8;color:var(--n700)}
+.notes ul{padding-left:18px}
+.notes li{margin-bottom:6px}
+.notes code{background:var(--n100);padding:1px 5px;border-radius:4px;font-size:12px}
+.a11y{background:var(--ok-bg);border:1px solid var(--ok-line);border-radius:14px;
+  padding:12px 14px;margin-top:16px}
+.a11y b{font-size:12px;color:var(--ok)}
+.a11y p{font-size:12px;color:#1B5E40;margin-top:4px}
+
+/* ============ 通用组件 ============ */
+.top-nav{display:flex;align-items:center;gap:8px;padding:8px 0 16px}
+.icon-btn{width:44px;height:44px;border-radius:14px;border:1px solid var(--n200);
+  background:var(--n0);display:grid;place-items:center;cursor:pointer;flex:none}
+.icon-btn svg{width:20px;height:20px}
+.top-nav .title{flex:1;font-size:17px;font-weight:700;text-align:center}
+.top-nav .spacer{width:44px}
+
+.step-journey{display:flex;align-items:center;gap:4px;margin:8px 0 28px}
+.step-journey .node{display:flex;align-items:center;gap:5px;flex:1}
+.step-journey .dot{width:22px;height:22px;border-radius:50%;flex:none;
+  display:grid;place-items:center;font-size:11px;font-weight:700;
+  background:var(--n200);color:var(--n500)}
+.step-journey .node.done .dot{background:var(--ok);color:#fff}
+.step-journey .node.now .dot{background:var(--p600);color:#fff;
+  box-shadow:0 0 0 4px var(--p100)}
+.step-journey .bar{height:2px;flex:1;background:var(--n200);min-width:8px}
+.step-journey .node.done .bar{background:var(--ok)}
+
+.hero{border-radius:var(--r-card);padding:22px;margin-bottom:16px;position:relative;overflow:hidden}
+.hero::after{content:"";position:absolute;right:-30px;top:-30px;width:120px;height:120px;
+  border-radius:50%;background:rgba(255,255,255,.35)}
+.hero.ok{background:var(--ok-bg);border:1px solid var(--ok-line)}
+.hero.info{background:var(--info-bg);border:1px solid var(--info-line)}
+.hero.warn{background:var(--warn-bg);border:1px solid var(--warn-line)}
+.hero.danger{background:var(--danger-bg);border:1px solid var(--danger-line)}
+.hero.brand{background:var(--p600);border:1px solid var(--p700)}
+.hero .kicker{font-size:12px;font-weight:700;letter-spacing:.06em;opacity:.8;margin-bottom:6px}
+.hero .title{font-size:calc(var(--fs-h1)*var(--scale));font-weight:800;line-height:1.25;
+  letter-spacing:-.02em;position:relative;z-index:1}
+.hero .detail{font-size:calc(var(--fs-body)*var(--scale));line-height:1.55;margin-top:8px;
+  position:relative;z-index:1;opacity:.9}
+.hero.ok .kicker,.hero.ok .title{color:var(--ok)}
+.hero.info .kicker,.hero.info .title{color:var(--info)}
+.hero.warn .kicker,.hero.warn .title{color:var(--warn)}
+.hero.danger .kicker,.hero.danger .title{color:var(--danger)}
+.hero.brand .kicker,.hero.brand .title,.hero.brand .detail{color:#fff}
+.hero-symbol{position:absolute;right:18px;top:18px;width:56px;height:56px;
+  border-radius:18px;display:grid;place-items:center;z-index:1}
+.hero.ok .hero-symbol{background:rgba(31,122,82,.12)}
+.hero.info .hero-symbol{background:rgba(51,80,107,.10)}
+.hero.warn .hero-symbol{background:rgba(146,100,0,.10)}
+.hero.danger .hero-symbol{background:rgba(179,38,30,.10)}
+.hero.brand .hero-symbol{background:rgba(255,255,255,.18)}
+.hero-symbol svg{width:30px;height:30px}
+
+.eyebrow{font-size:calc(var(--fs-caption)*var(--scale));color:var(--n600);
+  line-height:1.6;margin-bottom:8px}
+.page-title{font-size:calc(var(--fs-h1)*var(--scale));font-weight:800;
+  letter-spacing:-.025em;line-height:1.25;margin-bottom:8px}
+.page-sub{font-size:calc(var(--fs-body)*var(--scale));color:var(--n600);
+  line-height:1.6;margin-bottom:24px}
+
+.btn{width:100%;min-height:56px;border-radius:16px;border:0;font-family:var(--font);
+  font-size:calc(var(--fs-h3)*var(--scale));font-weight:700;cursor:pointer;
+  display:flex;align-items:center;justify-content:center;gap:8px;
+  transition:transform .18s var(--ease),box-shadow .18s var(--ease);margin-bottom:12px}
+.btn:active{transform:scale(.978)}
+.btn-primary{background:var(--p600);color:#fff;box-shadow:0 4px 14px rgba(194,67,31,.22)}
+.btn-secondary{background:var(--n0);color:var(--n800);border:1px solid var(--n300)}
+.btn-ghost{background:transparent;color:var(--n600);min-height:48px}
+.btn-danger{background:var(--danger);color:#fff}
+.btn-helpee{background:var(--s600);color:#fff;box-shadow:0 4px 14px rgba(51,80,107,.22)}
+.btn svg{width:20px;height:20px}
+
+.family-bar{display:flex;align-items:center;gap:10px;padding:6px 0 18px}
+.avatar{width:46px;height:46px;border-radius:15px;background:var(--p100);
+  display:grid;place-items:center;font-weight:800;color:var(--p700);font-size:17px;flex:none}
+.avatar.helpee{background:var(--s100);color:var(--s700)}
+.family-bar .info{flex:1;min-width:0}
+.family-bar .info b{display:block;font-size:calc(var(--fs-h3)*var(--scale));line-height:1.3}
+.family-bar .info small{font-size:calc(var(--fs-caption)*var(--scale));color:var(--n500)}
+.online-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--ok);
+  margin-right:5px}
+.add-btn{border:1px solid var(--n300);background:var(--n0);border-radius:12px;
+  height:40px;padding:0 12px;font-size:14px;font-weight:600;color:var(--n700);
+  cursor:pointer;font-family:var(--font);white-space:nowrap}
+
+.checklist{background:var(--n0);border:1px solid var(--n200);border-radius:var(--r-card);
+  padding:18px;margin:16px 0}
+.checklist .ct{font-size:15px;font-weight:700;margin-bottom:14px}
+.check{display:flex;align-items:center;gap:10px;padding:8px 0;
+  font-size:calc(var(--fs-body)*var(--scale));color:var(--n700)}
+.check .circle{width:24px;height:24px;border-radius:50%;background:var(--ok-bg);
+  display:grid;place-items:center;flex:none}
+.check .circle svg{width:14px;height:14px}
+.check.pending .circle{background:var(--n200)}
+.check small{margin-left:auto;font-size:13px;color:var(--n500)}
+
+.help-link{display:flex;align-items:center;justify-content:center;gap:7px;
+  min-height:48px;color:var(--n600);font-size:calc(var(--fs-body)*var(--scale));
+  cursor:pointer;margin-top:4px}
+.help-link svg{width:18px;height:18px}
+
+/* 配对码 */
+.digits{display:flex;gap:8px;justify-content:space-between;margin:8px 0 14px}
+.digit{width:48px;height:64px;border-radius:14px;background:var(--n0);
+  border:2px solid var(--n300);display:grid;place-items:center;
+  font-size:calc(28px*var(--scale));font-weight:800;color:var(--n900)}
+.digit.active{border-color:var(--p500);box-shadow:0 0 0 4px var(--p100)}
+.digit.filled{border-color:var(--p600)}
+.digit.filled.active{border-color:var(--p600)}
+
+.code-display{background:var(--n0);border:2px dashed var(--p300);border-radius:var(--r-card);
+  padding:26px 16px;text-align:center;margin-bottom:16px}
+.code-display .num{font-size:calc(44px*var(--scale));font-weight:800;letter-spacing:.14em;
+  color:var(--p700);font-variant-numeric:tabular-nums}
+.code-display .lab{font-size:14px;color:var(--n500);margin-top:10px}
+.timer{display:flex;align-items:center;justify-content:center;gap:8px;
+  font-size:calc(var(--fs-body)*var(--scale));color:var(--n600);margin:14px 0 24px}
+.timer svg{width:18px;height:18px}
+
+/* 开关 */
+.switch-row{display:flex;align-items:center;gap:14px;background:var(--n0);
+  border:1px solid var(--n200);border-radius:var(--r-card);padding:18px;margin-bottom:16px}
+.switch-row .txt{flex:1}
+.switch-row .txt b{font-size:calc(var(--fs-h3)*var(--scale));display:block}
+.switch-row .txt small{font-size:calc(var(--fs-caption)*var(--scale));color:var(--n600);line-height:1.5}
+.switch{width:56px;height:32px;border-radius:99px;background:var(--n300);
+  position:relative;flex:none;transition:background .2s}
+.switch.on{background:var(--ok)}
+.switch::after{content:"";position:absolute;top:4px;left:4px;width:24px;height:24px;
+  border-radius:50%;background:#fff;box-shadow:var(--sh-1);transition:transform .2s var(--ease)}
+.switch.on::after{transform:translateX(24px)}
+
+/* 设置行 */
+.section-label{font-size:13px;font-weight:700;color:var(--n500);letter-spacing:.06em;
+  margin:22px 0 10px;padding-left:4px}
+.settings-card{background:var(--n0);border:1px solid var(--n200);border-radius:var(--r-card);
+  overflow:hidden}
+.srow{display:flex;align-items:center;gap:12px;padding:15px 16px;
+  border-bottom:1px solid var(--n200);cursor:pointer;min-height:64px}
+.srow:last-child{border-bottom:0}
+.srow .ic{width:38px;height:38px;border-radius:12px;background:var(--s50);
+  display:grid;place-items:center;flex:none}
+.srow .ic svg{width:20px;height:20px;color:var(--s600)}
+.srow .tx{flex:1;min-width:0}
+.srow .tx b{font-size:calc(var(--fs-body)*var(--scale));display:block}
+.srow .tx small{font-size:calc(var(--fs-caption)*var(--scale));color:var(--n500)}
+.srow .val{font-size:14px;color:var(--n600);max-width:110px;text-align:right;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.srow .chev{width:16px;height:16px;color:var(--n400);flex:none}
+
+/* 看屏页（深色） */
+.screen.live{background:#121316;padding:8px 0 0}
+.live-top{display:flex;align-items:center;gap:10px;padding:8px 18px 14px;color:#fff}
+.live-top .st{flex:1}
+.live-top .st b{display:block;font-size:17px}
+.live-top .st small{font-size:12px;color:#A8AAB0}
+.live-top .ib{width:40px;height:40px;border-radius:12px;background:#2A2C31;
+  display:grid;place-items:center;flex:none}
+.live-top .ib svg{width:19px;height:19px;color:#E8E8EA}
+.live-top .end{background:var(--danger);color:#fff;font-weight:700;font-size:15px;
+  border:0;border-radius:12px;height:40px;padding:0 16px;cursor:pointer;font-family:var(--font)}
+.video-area{margin:0 14px;border-radius:22px;overflow:hidden;background:#E9EDF2;
+  position:relative;aspect-ratio:9/16;max-height:590px}
+.mock-page{position:absolute;inset:0;background:linear-gradient(160deg,#F4F7FA,#E4EAF0)}
+.mock-page .mhead{height:56px;background:#3D6FB0;color:#fff;display:flex;align-items:center;
+  padding:0 18px;font-size:15px;font-weight:700}
+.mock-page .mrow{background:#fff;margin:12px;border-radius:12px;padding:14px;
+  box-shadow:0 1px 3px rgba(0,0,0,.06)}
+.mock-page .mrow .l{height:10px;border-radius:5px;background:#DDE3EA;margin-bottom:9px}
+.mock-page .mrow .l.s{width:60%}
+.annotation{position:absolute;border:3px solid var(--p500);border-radius:50%;
+  box-shadow:0 0 0 3px rgba(255,255,255,.6)}
+.annotation.a1{left:16%;top:22%;width:54%;height:17%}
+.annotation.a2{left:52%;top:52%;width:11%;height:11%;border-color:#D9A400}
+.live-status{position:absolute;left:14px;top:14px;background:rgba(20,22,26,.78);
+  backdrop-filter:blur(8px);color:#fff;font-size:12px;padding:7px 11px;border-radius:99px;
+  display:flex;align-items:center;gap:7px}
+.live-status i{width:7px;height:7px;border-radius:50%;background:#4ADE80}
+.tool-dock{position:absolute;left:50%;transform:translateX(-50%);bottom:26px;
+  background:rgba(32,34,39,.92);backdrop-filter:blur(12px);border-radius:20px;
+  padding:8px;display:flex;gap:4px;box-shadow:0 8px 28px rgba(0,0,0,.4)}
+.tool{width:52px;height:52px;border-radius:14px;border:0;background:transparent;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;
+  color:#C8CAD0;cursor:pointer;font-size:10px;font-family:var(--font)}
+.tool svg{width:21px;height:21px}
+.tool.active{background:var(--p600);color:#fff}
+
+/* 引导页 */
+.welcome-art{height:210px;position:relative;margin:6px 0 18px}
+.welcome-art svg{width:100%;height:100%}
+.benefits{display:flex;flex-direction:column;gap:12px;margin-bottom:26px}
+.benefit{display:flex;align-items:flex-start;gap:12px}
+.benefit .bi{width:42px;height:42px;border-radius:14px;background:var(--p50);
+  display:grid;place-items:center;flex:none}
+.benefit .bi svg{width:22px;height:22px;color:var(--p600)}
+.benefit b{font-size:calc(var(--fs-h3)*var(--scale));display:block;margin-bottom:2px}
+.benefit p{font-size:calc(var(--fs-caption)*var(--scale));color:var(--n600);line-height:1.55}
+
+/* 角色卡 */
+.role-card{width:100%;border:2px solid var(--n200);background:var(--n0);
+  border-radius:var(--r-card);padding:20px;text-align:left;cursor:pointer;
+  display:flex;align-items:center;gap:16px;margin-bottom:14px;
+  transition:all .2s var(--ease);font-family:var(--font)}
+.role-card:hover{border-color:var(--p400);transform:translateY(-2px);box-shadow:var(--sh-2)}
+.role-card .ri{width:58px;height:58px;border-radius:18px;display:grid;place-items:center;flex:none}
+.role-card .ri svg{width:30px;height:30px}
+.role-card.helper .ri{background:var(--p100);color:var(--p600)}
+.role-card.helpee .ri{background:var(--s100);color:var(--s600)}
+.role-card b{font-size:calc(var(--fs-h2)*var(--scale));display:block;letter-spacing:-.02em}
+.role-card small{font-size:calc(var(--fs-body)*var(--scale));color:var(--n600);line-height:1.5}
+.role-card .arrow{margin-left:auto;color:var(--n400)}
+.role-note{font-size:calc(var(--fs-caption)*var(--scale));color:var(--n600);
+  text-align:center;line-height:1.6;margin-top:20px}
+</style>
+</head>
+<body>
+<div class="workbench">
+  <div class="topbar">
+    <div class="brand">
+      <div class="brand-mark">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round">
+          <rect x="3" y="4" width="8" height="16" rx="2"/><rect x="13" y="4" width="8" height="16" rx="2"/>
+          <path d="M11 9h2M11 15h2"/>
+        </svg>
+      </div>
+      <div><h1>远程协助 · 暖港设计系统</h1><p>Warm Harbor Design System v1.0 · 双受众无障碍界面</p></div>
+    </div>
+    <label class="toggle">长辈模式 <input type="checkbox" id="elderToggle"></label>
+  </div>
+
+  <div class="tabs" role="tablist">
+    <button class="tab" data-screen="welcome" aria-selected="true">引导页</button>
+    <button class="tab" data-screen="role" aria-selected="false">选角色</button>
+    <button class="tab" data-screen="helper-code" aria-selected="false">帮助方·输码</button>
+    <button class="tab" data-screen="helpee-code" aria-selected="false">被协助·亮码</button>
+    <button class="tab" data-screen="helper-home" aria-selected="false">帮助方·首页</button>
+    <button class="tab" data-screen="helpee-home" aria-selected="false">被协助·首页</button>
+    <button class="tab" data-screen="live" aria-selected="false">看屏页</button>
+    <button class="tab" data-screen="settings" aria-selected="false">设置页</button>
+  </div>
+
+  <div class="layout">
+    <!-- 左：设计系统 -->
+    <aside class="panel">
+      <h2>设计基础</h2>
+      <p class="sub">令牌先行 · 所有页面从同一套变量取值，保证一致性与交接精度。</p>
+
+      <div class="group">
+        <div class="group-title">色彩 · 品牌阶</div>
+        <div class="scale-row">
+          <div class="sw" style="background:var(--p50)"><span>50</span></div>
+          <div class="sw" style="background:var(--p100)"><span>100</span></div>
+          <div class="sw" style="background:var(--p200)"><span>200</span></div>
+          <div class="sw" style="background:var(--p400)"><span>400</span></div>
+          <div class="sw" style="background:var(--p600)"><span>600</span></div>
+        </div>
+        <p class="token-note" style="margin-top:12px">
+          <b>语义色</b>：绿=成功 / 琥珀=提醒 / 红=危险 / 石板蓝=被协助方角色 / 墨色=正文
+        </p>
+        <p class="token-note" style="margin-top:12px">
+          <b>对比度</b>：正文 <code>--n600</code> / 纸底 <code>--n100</code> ≥ 4.5:1；
+          主按钮 <code>--p600</code> 配白字 ≥ 5.4:1；状态不只靠颜色，一律配图标与文字。
+        </p>
+      </div>
+
+      <div class="group">
+        <div class="group-title">字体层级</div>
+        <div class="type-sample">
+          <div><b style="font-size:28px">帮家人，看得见</b><small>Display 34 · H1 28 / 800</small></div>
+          <div><b style="font-size:22px">选择你的角色</b><small>H2 22 / 700</small></div>
+          <div><b style="font-size:17px">对方已准备好</b><small>Body 17 / 600</small></div>
+          <div><span style="font-size:14px;color:var(--n600)">说明文字与次要信息</span><small>Caption 14 / 400</small></div>
+        </div>
+      </div>
+
+      <div class="group">
+        <div class="group-title">间距 · 4dp 栅格</div>
+        <div class="spacing-demo">
+          <i style="width:4px;height:4px"></i><i style="width:8px;height:8px"></i>
+          <i style="width:12px;height:12px"></i><i style="width:16px;height:16px"></i>
+          <i style="width:24px;height:24px"></i><i style="width:32px;height:32px"></i>
+          <i style="width:40px;height:40px"></i>
+        </div>
+        <p class="token-note" style="margin-top:14px">4 / 8 / 12 / 16 / 24 / 32 / 40 · 卡片内边距 20–22，屏幕左右 20</p>
+      </div>
+
+      <div class="group" style="margin-bottom:0">
+        <div class="group-title">圆角 · 高度</div>
+        <p class="token-note">
+          卡片 <code>24</code> · 按钮 <code>16</code> · 胶囊 <code>999</code> · 底部弹层 <code>28</code><br>
+          三级阴影：静态卡片 / 悬浮态 / 弹层。仅用 transform 与 opacity 做动效。
+        </p>
+      </div>
+    </aside>
+
+    <!-- 中：手机 -->
+    <div class="stage">
+      <div class="phone">
+        <div class="statusbar">
+          <span>9:41</span><div class="notch"></div><span>●●● ▰</span>
+        </div>
+        <div class="screen" id="screen"></div>
+      </div>
+    </div>
+
+    <!-- 右：说明 -->
+    <aside class="panel notes" id="notes"></aside>
+  </div>
+</div>
+
+<script>
+/* ============ SVG 图标（自绘，无外部依赖） ============ */
+const I=(name,size=20)=>{
+  const s=`width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"`;
+  const p={
+    back:`<path d="M15 18l-6-6 6-6"/>`,
+    gear:`<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 00-1.9-.3 1.7 1.7 0 00-1 1.6v.2h-4v-.2a1.7 1.7 0 00-1-1.6 1.7 1.7 0 00-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 00.3-1.9 1.7 1.7 0 00-1.6-1H3v-4h.2a1.7 1.7 0 001.6-1 1.7 1.7 0 00-.3-1.9L4.2 7 7 4.2l.1.1a1.7 1.7 0 001.9.3A1.7 1.7 0 0010 3V3h4v.2a1.7 1.7 0 001 1.6 1.7 1.7 0 001.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 00-.3 1.9 1.7 1.7 0 001.6 1H21v4h-.2a1.7 1.7 0 00-1.4 1z"/>`,
+    check:`<path d="M20 6L9 17l-5-5"/>`,
+    shield:`<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>`,
+    link:`<path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7"/>`,
+    eye:`<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>`,
+    pen:`<path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/>`,
+    circle:`<circle cx="12" cy="12" r="9"/>`,
+    arrow:`<path d="M5 12h14M13 6l6 6-6 6"/>`,
+    pointer:`<circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="8"/>`,
+    undo:`<path d="M3 7v6h6"/><path d="M3.5 13a9 9 0 105-7.5L3 9"/>`,
+    more:`<circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/>`,
+    help:`<circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.6 2.6 0 015 1c0 1.7-2.5 2-2.5 3.5"/><circle cx="12" cy="17" r="1"/>`,
+    clock:`<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>`,
+    copy:`<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/>`,
+    server:`<rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01"/>`,
+    bolt:`<path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/>`,
+    update:`<path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><path d="M7 10l5 5 5-5M12 15V3"/>`,
+    battery:`<rect x="2" y="7" width="16" height="10" rx="2"/><path d="M22 11v2"/>`,
+    phone:`<rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/>`,
+    person:`<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0116 0"/>`,
+    bell:`<path d="M18 8a6 6 0 10-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9z"/><path d="M10 21h4"/>`,
+    info:`<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>`,
+    chev:`<path d="M9 18l6-6-6-6"/>`,
+    full:`<path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5"/>`,
+    plus:`<path d="M12 5v14M5 12h14"/>`
+  };
+  return `<svg ${s}>${p[name]||p.info}</svg>`;
+};
+
+/* ============ 页面 ============ */
+const nav=(title,right='')=>`<div class="top-nav">
+  <div class="icon-btn">${I('back')}</div>
+  <div class="title">${title}</div>
+  ${right==='gear'?`<div class="icon-btn">${I('gear')}</div>`:'<div class="spacer"></div>'}
+</div>`;
+
+const steps=(now)=>`<div class="step-journey">${['配对','连接','授权','共享'].map((s,i)=>
+  `<div class="node ${i<now?'done':i===now?'now':''}">
+     <div class="dot">${i<now?I('check',12):i+1}</div>
+     <div class="bar"></div></div>`).join('')}</div>`;
+
+const screens={
+welcome:`
+  <div class="welcome-art">
+    <svg viewBox="0 0 350 210" fill="none">
+      <circle cx="175" cy="105" r="88" fill="#FCE4D6"/>
+      <circle cx="175" cy="105" r="66" fill="#F9C9AE" opacity=".55"/>
+      <rect x="72" y="46" width="86" height="132" rx="14" fill="#C2431F"/>
+      <rect x="79" y="56" width="72" height="108" rx="8" fill="#FFF9F4"/>
+      <rect x="192" y="60" width="86" height="132" rx="14" fill="#33506B"/>
+      <rect x="199" y="70" width="72" height="108" rx="8" fill="#F7F4EE"/>
+      <path d="M158 104c14-12 24-12 38 0" stroke="#E4572E" stroke-width="3" stroke-linecap="round" stroke-dasharray="5 6"/>
+      <ellipse cx="228" cy="118" rx="26" ry="16" stroke="#E4572E" stroke-width="3" transform="rotate(-14 228 118)"/>
+      <circle cx="258" cy="132" r="5" fill="#E4572E"/>
+    </svg>
+  </div>
+  <div class="page-title">帮家人，看得见</div>
+  <div class="page-sub">电话里说不清的问题，看一眼就明白。画圈指路，或在对方同意后代为操作。</div>
+  <div class="benefits">
+    <div class="benefit"><div class="bi">${I('eye',22)}</div><div><b>先看见</b><p>家人共享屏幕，你清楚知道问题在哪</p></div></div>
+    <div class="benefit"><div class="bi">${I('pen',22)}</div><div><b>再指路</b><p>画圈、箭头、指示点，一步一点说明白</p></div></div>
+    <div class="benefit"><div class="bi">${I('shield',22)}</div><div><b>随时停</b><p>每次授权都可控，一键就能结束</p></div></div>
+  </div>
+  <button class="btn btn-primary">开始设置 ${I('arrow',18)}</button>
+  <div class="help-link">${I('help')} 了解更多</div>`,
+
+role:`
+  ${nav('选择角色','gear')}
+  <div class="page-title">你想做什么？</div>
+  <div class="page-sub">一台手机安装同一个 App，两种身份随时选。配对后身份固定。</div>
+  <button class="role-card helper">
+    <div class="ri">${I('eye',30)}</div>
+    <div><b>我来帮助家人</b><small>看屏幕 · 画圈指路 · 必要时代操作</small></div>
+    <div class="arrow">${I('chev',18)}</div>
+  </button>
+  <button class="role-card helpee">
+    <div class="ri">${I('phone',30)}</div>
+    <div><b>我需要家人帮助</b><small>出示配对码 · 自己操作手机</small></div>
+    <div class="arrow">${I('chev',18)}</div>
+  </button>
+  <div class="role-note">两台手机都要安装，并选择相反的角色</div>`,
+
+'helper-code':`
+  ${nav('输入配对码','gear')}
+  ${steps(0)}
+  <div class="page-title">家人的配对码</div>
+  <div class="page-sub">让家人把手机上的 6 位数字告诉你，输入后自动配对。</div>
+  <div class="digits">
+    <div class="digit active"></div><div class="digit"></div><div class="digit"></div>
+    <div class="digit"></div><div class="digit"></div><div class="digit"></div>
+  </div>
+  <div class="eyebrow">输满 6 位就会自动配对</div>
+  <button class="btn btn-secondary" style="margin-top:20px">${I('copy',18)} 粘贴配对码</button>
+  <div class="help-link">${I('help')} 配对码在哪里？</div>`,
+
+'helpee-code':`
+  ${nav('告诉家人','gear')}
+  ${steps(0)}
+  <div class="page-title">把配对码告诉家人</div>
+  <div class="page-sub">让家人在他们的手机上选择「我来帮助家人」，输入这串数字。</div>
+  <div class="code-display">
+    <div class="num">426 915</div>
+    <div class="lab">配对码 · 10 分钟内有效</div>
+  </div>
+  <button class="btn btn-primary">${I('copy',18)} 复制配对码</button>
+  <div class="timer">${I('clock')} 等待家人输入 · 09:42</div>
+  <button class="btn btn-ghost">重新获取配对码</button>`,
+
+'helper-home':`
+  <div class="family-bar">
+    <div class="avatar">妈</div>
+    <div class="info"><b><span class="online-dot"></span>妈妈</b><small>我要帮助的家人 · 在线</small></div>
+    <button class="add-btn">＋ 添加</button>
+  </div>
+  <div class="hero ok">
+    <div class="hero-symbol">${I('check',30)}</div>
+    <div class="kicker">准备完成</div>
+    <div class="title">对方已准备好</div>
+    <div class="detail">现在可以发起协助，对方同意后开始看屏。</div>
+  </div>
+  <button class="btn btn-primary">${I('eye',20)} 开始帮助</button>
+  <div class="checklist">
+    <div class="ct">开始前的四项准备</div>
+    <div class="check"><div class="circle">${I('check',14)}</div>配对家人<small>完成</small></div>
+    <div class="check"><div class="circle">${I('check',14)}</div>开启通知<small>完成</small></div>
+    <div class="check"><div class="circle">${I('check',14)}</div>服务器已连接<small>完成</small></div>
+    <div class="check"><div class="circle">${I('check',14)}</div>对方已就绪<small>完成</small></div>
+  </div>
+  <div class="help-link">${I('help')} 使用帮助</div>`,
+
+'helpee-home':`
+  <div class="family-bar">
+    <div class="avatar helpee">儿</div>
+    <div class="info"><b><span class="online-dot"></span>儿子</b><small>可以帮助我的家人 · 在线</small></div>
+    <button class="add-btn">＋ 添加</button>
+  </div>
+  <div class="hero info">
+    <div class="hero-symbol">${I('shield',30)}</div>
+    <div class="kicker">随时可以接受帮助</div>
+    <div class="title">你掌握每一次授权</div>
+    <div class="detail">只有你同意后，家人才能看到屏幕；代操作还需单独允许。</div>
+  </div>
+  <div class="switch-row">
+    <div class="txt"><b>接收协助</b><small>关闭后，家人无法向你发起请求</small></div>
+    <div class="switch on"></div>
+  </div>
+  <div class="section-label">开始前的准备</div>
+  <div class="checklist" style="margin-top:0">
+    <div class="check"><div class="circle">${I('check',14)}</div>配对家人<small>完成</small></div>
+    <div class="check"><div class="circle">${I('check',14)}</div>开启通知<small>完成</small></div>
+    <div class="check"><div class="circle">${I('check',14)}</div>悬浮窗权限<small>完成</small></div>
+    <div class="check pending"><div class="circle"></div>代操作权限<small>可选</small></div>
+  </div>
+  <div class="help-link">${I('help')} 使用帮助</div>`,
+
+live:`
+  <div class="live-top">
+    <div class="st"><b>正在看屏</b><small>优先加密直连 · 03:24</small></div>
+    <div class="ib">${I('full',19)}</div>
+    <button class="end">结束</button>
+  </div>
+  <div class="video-area">
+    <div class="mock-page">
+      <div class="mhead">妈妈的手机</div>
+      <div class="mrow"><div class="l"></div><div class="l s"></div></div>
+      <div class="mrow"><div class="l"></div><div class="l s"></div></div>
+      <div class="mrow"><div class="l"></div><div class="l s"></div></div>
+    </div>
+    <div class="live-status"><i></i> 画面流畅 · 18ms</div>
+    <div class="annotation a1"></div>
+    <div class="annotation a2"></div>
+    <div class="tool-dock">
+      <button class="tool active">${I('pen',21)}画笔</button>
+      <button class="tool">${I('circle',21)}圆圈</button>
+      <button class="tool">${I('arrow',21)}箭头</button>
+      <button class="tool">${I('pointer',21)}指示</button>
+      <button class="tool">${I('undo',21)}撤销</button>
+      <button class="tool">${I('more',21)}更多</button>
+    </div>
+  </div>`,
+
+settings:`
+  ${nav('设置')}
+  <div class="hero info" style="margin-bottom:18px">
+    <div class="hero-symbol">${I('person',30)}</div>
+    <div class="kicker">当前身份</div>
+    <div class="title" style="font-size:22px">帮助家人 · 已配对</div>
+    <div class="detail">版本 2.0.1 · 服务器已连接</div>
+  </div>
+  <div class="section-label">连接</div>
+  <div class="settings-card">
+    <div class="srow"><div class="ic">${I('server',20)}</div><div class="tx"><b>测试服务器连接</b><small>检查是否能连上中转</small></div><div class="chev">${I('chev',16)}</div></div>
+    <div class="srow"><div class="ic">${I('bolt',20)}</div><div class="tx"><b>视频连接方式</b><small>优先直连，失败时加密中继</small></div><div class="val">自动</div><div class="chev">${I('chev',16)}</div></div>
+    <div class="srow"><div class="ic">${I('update',20)}</div><div class="tx"><b>应用更新</b><small>检查新版本</small></div><div class="val">已是最新</div><div class="chev">${I('chev',16)}</div></div>
+  </div>
+  <div class="section-label">设备</div>
+  <div class="settings-card">
+    <div class="srow"><div class="ic">${I('bell',20)}</div><div class="tx"><b>通知权限</b><small>接收请求与状态提醒</small></div><div class="val">已开启</div><div class="chev">${I('chev',16)}</div></div>
+    <div class="srow"><div class="ic">${I('battery',20)}</div><div class="tx"><b>电池与后台</b><small>保持协助不被系统停止</small></div><div class="chev">${I('chev',16)}</div></div>
+    <div class="srow"><div class="ic">${I('info',20)}</div><div class="tx"><b>关于与隐私</b><small>数据说明与使用条款</small></div><div class="chev">${I('chev',16)}</div></div>
+  </div>`
+};
+
+const notes={
+welcome:{tag:'首次体验',title:'引导页',body:`<p>用一张<span style="color:var(--p600);font-weight:700">关系插图</span>直接讲清产品价值：两台手机、一条连接线、一个标注圈。长辈不需要读文字就懂「这是干什么的」。</p>`,list:['三条价值按「先看见 → 再指路 → 随时停」排序，对应真实使用顺序','主按钮唯一且高危占位，36px 以上字号适配长辈模式','插图为内联 SVG：零网络请求、任意缩放不失真'],a11y:'正文与浅色底对比 ≥ 4.5:1；按钮热区 56px；支持系统字体缩放至 200%'},
+role:{tag:'身份分流',title:'选择角色',body:`<p>现行版本两种身份用同一个橙色，长辈容易选错。新设计用<span style="color:var(--p600);font-weight:700">陶土橙＝帮助方</span>、<span style="color:var(--s600);font-weight:700">石板蓝＝被协助方</span>，颜色＋文案双重编码。</p>`,list:['角色卡整块可点，热区 ≥ 72px','每张卡一句话说明「能做什么」，不写抽象名词','底部固定说明：两台手机选相反角色'],a11y:'不只靠颜色区分：文字标签始终存在；卡片有边框，色觉障碍用户可辨'},
+'helper-code':{tag:'配对',title:'帮助方 · 输入码',body:`<p>四步旅程条把「配对→连接→授权→共享」显性化，当前步骤用<span style="color:var(--p600);font-weight:700">实心＋光环</span>，已完成打勾。用户随时知道「我在第几步、还剩几步」。</p>`,list:['六格数字框 48×64，长辈模式下字号随之放大','填满自动提交，减少一次点击','粘贴作为次级按钮，不干扰主线'],a11y:'当前步骤有状态描述「第 1 步，共 4 步」；输入框有语义标签'},
+'helpee-code':{tag:'配对',title:'被协助方 · 亮码',body:`<p>配对码是长辈要「念给对方听」的关键信息，因此放大到 44px、字距拉开、等宽数字，并用虚线框强调「这是要告诉别人的」。</p>`,list:['倒计时给出明确时间预期，避免过期才报错','复制按钮为主操作，减少念错','重新获取作为幽灵按钮，降低误触'],a11y:'数字用 tabular-nums 对齐；倒计时区域为 polite 播报'},
+'helper-home':{tag:'主场景',title:'帮助方 · 首页',body:`<p>状态优先：一进页面先看到<span style="color:var(--ok);font-weight:700">绿色状态英雄卡</span>——大字告诉你「可以开始了」，下面一行说明「接下来会发生什么」。主按钮只有一个。</p>`,list:['四项准备从「障碍」改成「已完成清单」，给掌控感','家人信息置顶并带在线点，切换对象入口清晰','卡片用边框而非重阴影，长辈视觉负担更低'],a11y:'状态卡同时用颜色、图标、文字三种编码；勾选清单有完成状态语义'},
+'helpee-home':{tag:'主场景',title:'被协助方 · 首页',body:`<p>长辈最关心「我会不会被悄悄看屏」。首屏用石板蓝英雄卡明确承诺<span style="color:var(--s600);font-weight:700">「你掌握每一次授权」</span>，把控制权前置。</p>`,list:['接收开关 56×32，符合大热区要求','权限清单区分「必须」与「可选」','代操作标为可选，不制造压力'],a11y:'开关有开/关语义标签；清单项可读屏逐条朗读'},
+live:{tag:'核心场景',title:'看屏页',body:`<p>深色坞是唯一的高饱和区域，让标注工具在画面上清晰可辨。工具项<span style="color:#fff;font-weight:700">图标＋文字双行</span>，避免长辈记不住图标含义。</p>`,list:['顶部显示连接质量与计时，异常时第一时间可见','六个高频工具按使用频率排序，更多收纳低频项','标注示意用真实红圈，展示实际效果'],a11y:'工具按钮热区 52px；选中态用背景色而非仅图标变化；尊重减弱动效设置'},
+settings:{tag:'全局',title:'设置页',body:`<p>设置项按「连接 / 设备」两组，用<div class="inline" style="display:inline">分隔线</div>而非一张张大卡，减少视觉噪音。每行固定 64px，图标＋主标题＋副标题三段式。</p>`,list:['身份卡置顶，随时确认当前角色','高频项（测试连接、更新）排在前面','危险操作保留二次确认，沿用现有 AssistDialog'],a11y:'每行有完整语义标签；长文本省略但不丢失 aria 描述'}
+};
+
+/* ============ 交互 ============ */
+function render(key){
+  document.getElementById('screen').innerHTML=screens[key];
+  document.getElementById('screen').className='screen'+(key==='live'?' live':'');
+  const n=notes[key];
+  document.getElementById('notes').innerHTML=`
+    <span class="tag">${n.tag}</span>
+    <h2>${n.title}</h2>
+    <h3>设计要点</h3><p>${n.body}</p>
+    <h3>为什么这样设计</h3><ul>${n.list.map(x=>`<li>${x}</li>`).join('')}</ul>
+    <div class="a11y"><b>无障碍规格</b><p>${n.a11y}</p></div>`;
+  document.querySelectorAll('.tab').forEach(t=>
+    t.setAttribute('aria-selected',String(t.dataset.screen===key)));
+}
+document.querySelectorAll('.tab').forEach(t=>t.addEventListener('click',()=>render(t.dataset.screen)));
+document.getElementById('elderToggle').addEventListener('change',e=>{
+  document.documentElement.style.setProperty('--scale',e.target.checked?'1.3':'1');
+});
+render('welcome');
+</script>
+</body>
+</html>

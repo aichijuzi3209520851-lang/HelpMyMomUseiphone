@@ -106,7 +106,6 @@ fun SettingsScreen(onBack: () -> Unit, onReplayGuide: () -> Unit) {
     Column(
         Modifier
             .fillMaxSize()
-            .background(Ui.Bg)
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
@@ -291,7 +290,7 @@ private fun ConnectionCard(connected: Boolean, paired: Boolean) {
                     when { connected -> "已连上服务器"; paired -> "未连上服务器"; else -> "配对后建立连接" },
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
-                    color = if (connected) Ui.GreenText else Color(0xFF805900),
+                    color = if (connected) Ui.GreenText else Ui.Amber,
                 )
                 Text(
                     AssistLink.prefs.host + ":" + AssistLink.prefs.port,

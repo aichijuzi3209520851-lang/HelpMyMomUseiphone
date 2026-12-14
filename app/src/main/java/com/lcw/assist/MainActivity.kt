@@ -12,6 +12,7 @@ import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
@@ -108,9 +109,12 @@ import com.lcw.assist.ui.AssistDialog
 import com.lcw.assist.ui.AssistTheme
 import com.lcw.assist.ui.ContextHelp
 import com.lcw.assist.ui.CopyDoneButton
+import com.lcw.assist.ui.FestiveLantern
+import com.lcw.assist.ui.FuDiamond
 import com.lcw.assist.ui.GlyphButton
 import com.lcw.assist.ui.NoticeBar
 import com.lcw.assist.ui.OnboardingScreen
+import com.lcw.assist.ui.PaperRosette
 import com.lcw.assist.ui.PeerHeader
 import com.lcw.assist.ui.ReceiveControl
 import com.lcw.assist.ui.SettingsScreen
@@ -130,7 +134,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+        )
         // 返回键：已选角色时退回角色选择；被协助端在协助中按返回则提示
         onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -231,7 +238,6 @@ fun Root() {
     Box(
         Modifier
             .fillMaxSize()
-            .background(Ui.Bg)
             .systemBarsPadding()
     ) {
         Column(Modifier.fillMaxSize()) {
@@ -350,7 +356,10 @@ private fun RoleScreen(onPick: (String) -> Unit, onSettings: () -> Unit) {
             GlyphButton(com.lcw.assist.ui.Glyph.Settings, "设置", onSettings)
         }
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-            AppMark(64.dp)
+            Box(Modifier.size(88.dp), contentAlignment = Alignment.Center) {
+                PaperRosette(88.dp)
+                AppMark(56.dp)
+            }
             Spacer(Modifier.height(12.dp))
             Text("远程协助", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Ui.TextPrimary)
         }
@@ -505,15 +514,15 @@ private fun DigitBoxes(
             Box(
                 Modifier
                     .weight(1f).heightIn(min = 62.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(Ui.ChipShape)
                     .background(Color.White)
-                    .border(2.dp, border, RoundedCornerShape(14.dp))
+                    .border(2.dp, border, Ui.ChipShape)
                     .let { m -> if (onTap != null) m.clickable { onTap() } else m }
                     .clearAndSetSemantics {},
                 contentAlignment = Alignment.Center,
             ) {
                 if (ch != null) {
-                    SpringFeedback(ch) { Text(ch.toString(), fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Ui.TextPrimary) }
+                    SpringFeedback(ch) { Text(ch.toString(), fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Ui.Ink) }
                 } else if (active) {
                     Box(
                         Modifier
@@ -556,6 +565,8 @@ private fun PairScreen(done: () -> Unit = {}) {
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Spacer(Modifier.height(20.dp))
+        FuDiamond(64.dp)
+        Spacer(Modifier.height(20.dp))
         SetupSteps(controller = false, paired = false)
         Spacer(Modifier.height(20.dp))
         Text("告诉家人配对码", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Ui.TextPrimary)
@@ -571,7 +582,7 @@ private fun PairScreen(done: () -> Unit = {}) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 AnimatedDots()
                 Spacer(Modifier.width(10.dp))
-                Text("等待输入 · ${remaining / 60}分${remaining % 60}秒", fontSize = 16.sp, color = Ui.PrimaryDark)
+                Text("等待输入 · ${remaining / 60}分${remaining % 60}秒", fontSize = 16.sp, color = Ui.GoldLite)
             }
             Spacer(Modifier.height(14.dp))
             CopyDoneButton("复制配对码", enabled = code.length == 6) {
@@ -857,7 +868,7 @@ private fun ControllerHome(setup: Boolean, onSetupDone: () -> Unit) {
     var confirmEnd by remember { mutableStateOf(false) }
     val name = peer.ifEmpty { "已配对的家人" }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        PeerHeader(name, controller = true)
+        PeerHeader(name, controller = true) { FestiveLantern(online, 34.dp) }
         StatusCard(assistanceStatus(session, connection, recovering, unavailable == null, true, name, unavailable))
         NotificationSetup(perms)
         SessionWait(timing)

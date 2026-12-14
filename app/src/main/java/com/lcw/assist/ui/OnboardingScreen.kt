@@ -21,7 +21,7 @@ import com.lcw.assist.ui.Ui
 /** 先讲清用途，再由所选角色的首页逐项引导必要配置。 */
 @Composable
 fun OnboardingScreen(onDone: () -> Unit) {
-    Column(Modifier.fillMaxSize().background(Ui.Bg).systemBarsPadding().verticalScroll(rememberScrollState()).padding(24.dp),
+    Column(Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState()).padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         SpringFeedback(Unit) {
             Row(Modifier.padding(top = 24.dp), verticalAlignment = Alignment.CenterVertically,
