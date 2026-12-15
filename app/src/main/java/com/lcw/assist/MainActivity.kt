@@ -571,6 +571,7 @@ private fun PairScreen(done: () -> Unit = {}) {
         SetupSteps(controller = false, paired = false)
         Spacer(Modifier.height(20.dp))
         Text("告诉家人配对码", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Ui.TextPrimary)
+        Text("对方会看到本机名称：${AssistLink.prefs.deviceName}", fontSize = 14.sp, color = Ui.GoldLite)
         Spacer(Modifier.height(26.dp))
         DigitBoxes(code, Ui.PrimaryDark, Modifier.semantics { contentDescription = "配对码 $code" })
         Spacer(Modifier.height(24.dp))
@@ -643,6 +644,7 @@ private fun ClaimScreen(done: () -> Unit = {}) {
         SetupSteps(controller = true, paired = false)
         Spacer(Modifier.height(20.dp))
         Text("输入配对码", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Ui.TextPrimary)
+        Text("本机名称：${AssistLink.prefs.deviceName}", fontSize = 14.sp, color = Ui.GoldLite)
         Spacer(Modifier.height(26.dp))
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             // 真实输入框铺满整行：长按任何位置都能呼出系统的粘贴菜单
@@ -803,12 +805,12 @@ private fun HelpeeHome(setup: Boolean, onSetupDone: () -> Unit) {
         SessionWait(timing)
         when (session) {
             Session.REQUESTED -> {
-                Text("请求来自 $name（${AssistLink.prefs.peerId?.takeLast(4)}）。仅共享时，家人可以看屏和标注，不能点击。", color = Ui.TextSecondary)
+                Text("请求来自 $name（${AssistLink.prefs.peerId?.takeLast(4)}）。仅共享时，家人可以看屏和标注；允许代操作后，家人可以点击、滑动、返回上一级或回到桌面。", color = Ui.TextSecondary)
                 Text(AssistLink.sharingNotice, color = Ui.TextSecondary)
-                ActionButton("同意共享屏幕", { ctx.startActivity(Intent(ctx, CaptureActivity::class.java).setAction(CaptureActivity.ACTION_ACCEPT).putExtra("sid", AssistLink.sid)) }, Modifier.fillMaxWidth())
+                ActionButton("仅共享屏幕（看屏与标注）", { ctx.startActivity(Intent(ctx, CaptureActivity::class.java).setAction(CaptureActivity.ACTION_ACCEPT).putExtra("sid", AssistLink.sid)) }, Modifier.fillMaxWidth())
                 if (perms.a11y && AssistAccessibilityService.current != null) {
-                    Text("允许操作后将返回桌面，家人可跨应用点击、滑动。请勿打开支付或密码页面。", color = Ui.TextSecondary)
-                    ActionButton("共享并允许本次操作", {
+                    Text("允许代操作后对方可以点击、滑动、返回或回桌面；本机会先回到桌面。请勿打开支付或密码页面。", color = Ui.TextSecondary)
+                    ActionButton("共享并允许本次代操作", {
                         ctx.startActivity(Intent(ctx, CaptureActivity::class.java).setAction(CaptureActivity.ACTION_ACCEPT)
                             .putExtra("sid", AssistLink.sid).putExtra("control", true))
                     }, Modifier.fillMaxWidth(), outlined = true)

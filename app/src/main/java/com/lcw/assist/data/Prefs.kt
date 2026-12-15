@@ -23,6 +23,11 @@ class Prefs(context: Context) {
         get() = sp.getString("rtc_key_$peerId", null)
         set(value) = sp.edit { putString("rtc_key_$peerId", value) }
 
+    /** 本机显示名称；未设置或无效时回退到厂商和型号。 */
+    var deviceName: String
+        get() = sp.getString("device_name", null)?.let { Config.cleanDeviceName(it) } ?: Config.deviceName()
+        set(value) { Config.cleanDeviceName(value)?.let { sp.edit { putString("device_name", it) } } }
+
     var relayOnly: Boolean
         get() = sp.getBoolean("relay_only", false)
         set(value) = sp.edit { putBoolean("relay_only", value) }
@@ -102,6 +107,22 @@ class Prefs(context: Context) {
             val o = others.getJSONObject(i)
             add(Family(o.getString("token"), o.getString("self"), o.getString("id"), o.getString("name")))
         }
+    }
+
+    /** 对端改名后，更新主配对和「我的家人」列表里对应成员的名称。 */
+    fun updatePeerName(id: String, name: String) {
+        if (id.isBlank() || name.isBlank()) return
+        if (peerId == id && peerName != name) sp.edit { putString("peer_name", name) }
+        val others = JSONArray(sp.getString("family", "[]"))
+        var changed = false
+        for (i in 0 until others.length()) {
+            val o = others.getJSONObject(i)
+            if (o.optString("id") == id && o.optString("name") != name) {
+                o.put("name", name)
+                changed = true
+            }
+        }
+        if (changed) sp.edit { putString("family", others.toString()) }
     }
 
     private fun storeFamily(list: List<Family>, role: String?) {

@@ -164,7 +164,7 @@ internal class RelayClient(private val prefs: Prefs) : RelayTransport {
         var done = false
         return openWs(
             path = "/pair",
-            headers = mapOf("X-Device-Name" to URLEncoder.encode(Config.deviceName(), "UTF-8")),
+            headers = mapOf("X-Device-Name" to URLEncoder.encode(prefs.deviceName, "UTF-8")),
             onOpen = {},
             onText = { text ->
                 val o = runCatching { JSONObject(text) }.getOrNull() ?: return@openWs

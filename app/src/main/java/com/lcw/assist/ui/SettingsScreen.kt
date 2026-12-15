@@ -92,6 +92,9 @@ fun SettingsScreen(onBack: () -> Unit, onReplayGuide: () -> Unit) {
     var pendingOperation by rememberSaveable { mutableStateOf("") }
     var operationError by rememberSaveable { mutableStateOf<String?>(null) }
     var serverAddress by remember { mutableStateOf("${AssistLink.prefs.host}:${AssistLink.prefs.port}") }
+    var deviceName by remember { mutableStateOf(AssistLink.prefs.deviceName) }
+    var nameError by remember { mutableStateOf<String?>(null) }
+    var nameSaved by remember { mutableStateOf(false) }
     LaunchedEffect(unpairing, pendingOperation) {
         if (!unpairing && pendingOperation.isNotEmpty()) {
             if (paired) {
@@ -122,6 +125,38 @@ fun SettingsScreen(onBack: () -> Unit, onReplayGuide: () -> Unit) {
             if (!paired) NoticeBar("尚未配对", action = "去配对", onAction = onBack)
             else if (!connected) NoticeBar("本机尚未连接", tone = Tone.Warn, action = "重连", onAction = { AssistLink.reconnect() })
             operationError?.let { NoticeBar(it, tone = Tone.Danger) }
+
+            AssistCard {
+                Text("本机名称", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Ui.TextPrimary)
+                Text("对方会在配对请求、家人列表和协助通知里看到这个名称；最多 ${Config.MAX_DEVICE_NAME_LENGTH} 个字符。",
+                    fontSize = 16.sp, color = Ui.TextSecondary)
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = deviceName,
+                    onValueChange = {
+                        deviceName = it.take(Config.MAX_DEVICE_NAME_LENGTH + 4)
+                        nameError = null
+                        nameSaved = false
+                    },
+                    label = { Text("例如：妈妈的手机") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                nameError?.let { Text(it, color = Ui.Red, fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp)) }
+                if (nameSaved) Text("已保存，对方在线时会同步显示。", color = Ui.GreenText, fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp))
+                Spacer(Modifier.height(10.dp))
+                ActionButton("保存名称", {
+                    val saved = AssistLink.setDeviceName(deviceName)
+                    if (saved == null) {
+                        nameError = "请输入 1–${Config.MAX_DEVICE_NAME_LENGTH} 个字符，可使用中文、字母和空格。"
+                        nameSaved = false
+                    } else {
+                        deviceName = saved
+                        nameError = null
+                        nameSaved = true
+                    }
+                }, Modifier.fillMaxWidth())
+            }
 
             key(serverAddress) { ServerConnectionTest(paired) }
             var lowLatency by remember { mutableStateOf(AssistLink.prefs.videoLegacy) }

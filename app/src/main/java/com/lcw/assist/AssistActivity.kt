@@ -154,6 +154,7 @@ fun LiveScreen(onEnd: () -> Unit) {
     var tool by rememberSaveable(sid) { mutableStateOf(AssistLink.TOOL_PEN) }
     var color by rememberSaveable(sid) { mutableStateOf(AssistLink.COLOR_RED) }
     var showEnd by remember { mutableStateOf(false) }
+    var showControlHelp by remember { mutableStateOf(false) }
     var showTools by rememberSaveable(sid) { mutableStateOf(false) }
     var full by rememberSaveable(sid) { mutableStateOf(false) }
     val activity = androidx.activity.compose.LocalActivity.current as ComponentActivity
@@ -186,6 +187,8 @@ fun LiveScreen(onEnd: () -> Unit) {
             }
             if (allowed) androidx.compose.material3.TextButton({ operating = !operating }) {
                 Text(if (operating) "切到标注" else "切到操作", color = Color.White)
+            } else androidx.compose.material3.TextButton({ showControlHelp = true }, Modifier.heightIn(min = 48.dp)) {
+                Text("仅标注", color = Color(0xFFFFD28A), fontSize = 14.sp)
             }
             ViewModeButton(full) { full = !full }
             androidx.compose.material3.TextButton({ showEnd = true }, Modifier.heightIn(min = 48.dp).semantics { contentDescription = "结束协助" }) {
@@ -288,12 +291,16 @@ fun LiveScreen(onEnd: () -> Unit) {
                 }
             }
         }
-        if (operating) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-            RemoteNavigation("back", "返回", readyToDraw)
-            androidx.compose.material3.TextButton({ showTools = true }) {
-                Text("画质与工具", color = Color(0xFF8CE9C1))
+        if (operating) Column(Modifier.fillMaxWidth()) {
+            Text("代操作模式：点击或滑动对方屏幕；下方可返回上一级或回桌面", color = Color(0xFFD9C49A), fontSize = 12.sp,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+                RemoteNavigation("back", "返回", readyToDraw)
+                androidx.compose.material3.TextButton({ showTools = true }) {
+                    Text("画质与工具", color = Color(0xFF8CE9C1))
+                }
+                RemoteNavigation("home", "桌面", readyToDraw)
             }
-            RemoteNavigation("home", "桌面", readyToDraw)
         } else if (!full) Column(Modifier.fillMaxWidth().padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             PriorityToolbar(tool, persist, readyToDraw && !showEnd, hasStrokes,
                 onTool = { tool = it },
@@ -314,6 +321,13 @@ fun LiveScreen(onEnd: () -> Unit) {
 
     if (showEnd) AssistDialog(title = "结束协助？", text = "结束后双方停止共享并清除标记。", confirm = "结束协助", danger = true,
         onConfirm = { AssistLink.endSession(); onEnd() }, onDismiss = { showEnd = false })
+    if (showControlHelp) AssistDialog(
+        title = "代操作未开启",
+        text = "请对方在收到请求时选择「共享并允许本次代操作」，并在系统设置中开启「远程协助」无障碍服务。授权后这里会出现「切到操作」，以及返回上一级和回桌面按钮。",
+        confirm = "知道了",
+        onConfirm = { showControlHelp = false },
+        onDismiss = { showControlHelp = false },
+    )
 }
 
 @Composable
@@ -436,7 +450,11 @@ private fun DrawScope.drawStroke(s: LocalStroke, now: Long, persist: Boolean) {
 @Composable
 private fun RemoteNavigation(action: String, label: String, enabled: Boolean) {
     val tint = if (enabled) Color.White else Color.Gray
-    androidx.compose.material3.TextButton({ AssistLink.gesture(action) }, enabled = enabled) {
+    androidx.compose.material3.TextButton(
+        onClick = { AssistLink.gesture(action) },
+        enabled = enabled,
+        modifier = Modifier.semantics { contentDescription = if (action == "back") "返回上一级" else "返回桌面" },
+    ) {
         Canvas(Modifier.size(20.dp)) {
             val w = size.width
             val outline = Path().apply {

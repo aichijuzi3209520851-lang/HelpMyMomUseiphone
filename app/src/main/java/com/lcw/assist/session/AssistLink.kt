@@ -600,7 +600,7 @@ object AssistLink {
         cancelPair()
         val generation = pairGeneration
         val job = scope.launch {
-            val result = withContext(Dispatchers.IO) { runCatching { relay!!.claim(code, Config.deviceName()) } }
+            val result = withContext(Dispatchers.IO) { runCatching { relay!!.claim(code, prefs.deviceName) } }
             if (generation != pairGeneration) return@launch
             val o = result.getOrElse { onError(it.message ?: "网络错误"); return@launch }
             if (_session.value != Session.IDLE) return@launch
@@ -665,14 +665,14 @@ object AssistLink {
                 }
                 val peer = o.optJSONObject("peer")
                 _peerProtocol.value = peer?.optInt("protocol", 1) ?: 1
-                _peerName.value = peer?.optString("name").orEmpty()
+                _peerName.value = prefs.peerName?.takeIf { it.isNotBlank() } ?: peer?.optString("name").orEmpty()
                 _peerOnline.value = peer?.optBoolean("online") == true
                 onPresence()
             }
             Proto.PRESENCE -> {
                 _peerProtocol.value = o.optInt("protocol", 1)
                 _peerOnline.value = o.optBoolean("online")
-                if (o.has("name")) _peerName.value = o.optString("name")
+                if (o.has("name") && _peerName.value.isBlank()) _peerName.value = o.optString("name")
                 onPresence()
             }
             Proto.PEER_OFFLINE -> if (isController && _session.value == Session.IDLE) say("对方不在线")
@@ -783,10 +783,26 @@ object AssistLink {
     private fun sendState() {
         send(Proto.obj(Proto.STATE_SYNC).put("sid", currentSid).put("stage", _session.value.name)
             .put("projectionActive", isHelpee && _session.value == Session.LIVE && CaptureService.active)
-            .put("rev", _meta.value?.rev ?: 1))
+            .put("rev", _meta.value?.rev ?: 1).put("name", prefs.deviceName))
+    }
+
+    /** 保存本机名称；在线时立即通过现有 state_sync 通知已配对设备。 */
+    fun setDeviceName(raw: String): String? {
+        val name = Config.cleanDeviceName(raw) ?: return null
+        prefs.deviceName = name
+        _profileRevision.value++
+        if (_connected.value) sendState()
+        return name
     }
 
     private fun onState(o: JSONObject) {
+        // 改名也走已有的 state_sync，避免给中转协议增加消息类型。对端在线和重连时都会同步。
+        val incomingName = Config.cleanDeviceName(o.optString("name")) ?: o.optString("name").trim().take(32)
+        if (incomingName.isNotEmpty() && incomingName != _peerName.value) {
+            _peerName.value = incomingName
+            prefs.updatePeerName(prefs.peerId.orEmpty(), incomingName)
+            _profileRevision.value++
+        }
         if (_session.value == Session.IDLE) {
             if (o.optLong("sid") != 0L) send(Proto.obj(Proto.END).put("sid", o.optLong("sid")).put("reason", Proto.R_PEER))
             return

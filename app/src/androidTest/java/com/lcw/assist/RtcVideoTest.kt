@@ -175,7 +175,7 @@ class RtcProjectionTest {
             compose.waitUntil(15000) { AssistLink.peerOnline.value && connections.isNotEmpty() }
             connections.peek()!!.send(Proto.obj("req").put("sid",sid).put("rtc",true).toString())
             compose.waitUntil(10000) { AssistLink.session.value == Session.REQUESTED }
-            compose.onNodeWithText("同意共享屏幕").performClick()
+            compose.onNodeWithText("仅共享屏幕（看屏与标注）").performClick()
             compose.waitUntil(120000) { AssistLink.session.value == Session.LIVE }
             compose.waitUntil(22000) { size.get() > 0 && meta.get() != null }
             assertTrue(meta.get().getString("grant").isEmpty())

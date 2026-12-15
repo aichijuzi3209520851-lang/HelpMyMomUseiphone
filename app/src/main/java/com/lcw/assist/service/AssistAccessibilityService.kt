@@ -122,7 +122,8 @@ class AssistAccessibilityService : AccessibilityService() {
         when (o.optString("action")) {
             "back" -> performGlobalAction(GLOBAL_ACTION_BACK)
             "dragStart", "dragMove", "dragEnd" -> {
-                if (android.os.Build.VERSION.SDK_INT < 26 || AssistLink.rtc.value == null) return
+                // 代操作手势同时服务 WebRTC 和低延迟兼容通道；这里只受 Android 版本限制。
+                if (android.os.Build.VERSION.SDK_INT < 26) return
                 val action = o.getString("action")
                 val p = listOf("x", "y", "endX", "endY").map { o.optDouble(it).toFloat() }
                 if (p.any { it !in 0f..1f }) return

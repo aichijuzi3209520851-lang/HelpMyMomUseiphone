@@ -208,6 +208,17 @@ class AssistanceFlowTest {
             assertTrue("pref=${AssistLink.prefs.videoLegacy} req=$req", req.optBoolean("legacy"))
         }
     }
+    @Test fun deviceNameIsSyncedThroughStateSync() {
+        launchPaired()
+        compose.waitUntil(6000) { AssistLink.connected.value }
+        main { assertEquals("妈妈的 手机", AssistLink.setDeviceName("  妈妈的   手机 ")) }
+        main { assertTrue(transport.sent.any { it.optString("t") == "state_sync" && it.optString("name") == "妈妈的 手机" }) }
+        main { transport.receive(JSONObject().put("t", "state_sync").put("sid", 0)
+            .put("stage", "IDLE").put("name", "孩子的手机")) }
+        compose.waitUntil(6000) { AssistLink.peerName.value == "孩子的手机" }
+        main { assertEquals("孩子的手机", AssistLink.prefs.peerName) }
+    }
+
     @Test fun offlineUnpairRetainsCredentialsAndResetDoesNotSucceed() {
         launchPaired(); var done = false
         main { AssistLink.unpair { done = true } }
@@ -354,7 +365,7 @@ class AssistanceFlowTest {
         launchPaired("helpee")
         compose.waitUntil(120000) { AssistLinkService.running && AssistAccessibilityService.current != null && scenario?.state == Lifecycle.State.RESUMED }
         receive("req", 812)
-        compose.onNodeWithText("共享并允许本次操作").performScrollTo().performClick()
+        compose.onNodeWithText("共享并允许本次代操作").performScrollTo().performClick()
         compose.waitUntil(120000) { AssistLink.session.value == Session.LIVE && transport.videoFrames > 0 }
         fun foreground(): String? {
             var pkg: String? = null
@@ -384,7 +395,7 @@ class AssistanceFlowTest {
         main { assertTrue(android.provider.Settings.canDrawOverlays(context)) }
         compose.waitUntil(6000) { AssistLinkService.running }
         receive("req",17)
-        compose.onNodeWithText("同意共享屏幕").performClick()
+        compose.onNodeWithText("仅共享屏幕（看屏与标注）").performClick()
         // 系统授权由系统界面完成；测试从不使用 appops 或伪造授权结果。
         compose.waitUntil(120_000) { AssistLink.session.value == Session.LIVE }
         compose.waitUntil(10000) { transport.videoFrames > 0 }

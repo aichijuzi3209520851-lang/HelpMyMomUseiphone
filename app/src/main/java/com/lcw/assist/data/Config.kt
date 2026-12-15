@@ -14,7 +14,16 @@ object Config {
      */
     const val PIN_SPKI_SHA256 = "31b3bfa257c6576a16acb66cdb55c5480019fa14c134894c995921d749209832"
 
+    const val MAX_DEVICE_NAME_LENGTH = 24
+
     fun deviceName(): String = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
+
+    /** 自定义本机名称：压缩空白、去掉首尾空格，限制 24 个字符，拒绝控制字符和空白名称。 */
+    fun cleanDeviceName(raw: String): String? {
+        val value = raw.replace(Regex("\\s+"), " ").trim()
+        if (value.isEmpty() || value.length > MAX_DEVICE_NAME_LENGTH || value.any { it.isISOControl() }) return null
+        return value
+    }
 
     fun wsUrl(host: String, port: Int): String {
         val scheme = "wss"
