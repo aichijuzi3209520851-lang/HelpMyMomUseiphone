@@ -36,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -80,6 +81,7 @@ import kotlin.math.min
 import kotlin.math.sin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 
 class AssistActivity : ComponentActivity() {
@@ -132,7 +134,9 @@ private const val FADE_MS = 3000L
 fun LiveScreen(onEnd: () -> Unit) {
     val session by AssistLink.session.collectAsState()
     val meta by AssistLink.meta.collectAsState()
-    val snapshot by AssistLink.annotations.collectAsState()
+    val annotationsState = AssistLink.annotations.collectAsState()
+    val persist by remember { derivedStateOf { annotationsState.value.persist } }
+    val hasStrokes by remember { derivedStateOf { annotationsState.value.strokes.isNotEmpty() } }
     val recovering by AssistLink.recovering.collectAsState()
     val rtc by AssistLink.rtc.collectAsState()
     val videoSize by AssistLink.rtcSize.collectAsState()
@@ -152,7 +156,6 @@ fun LiveScreen(onEnd: () -> Unit) {
     var showEnd by remember { mutableStateOf(false) }
     var showTools by rememberSaveable(sid) { mutableStateOf(false) }
     var full by rememberSaveable(sid) { mutableStateOf(false) }
-    var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     val activity = androidx.activity.compose.LocalActivity.current as ComponentActivity
     var visible by remember { mutableStateOf(activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
     DisposableEffect(activity) {
@@ -171,35 +174,6 @@ fun LiveScreen(onEnd: () -> Unit) {
                     .also { AssistLink.recordDecode(SystemClock.elapsedRealtime() - start) }
             }
         }
-    }
-    LaunchedEffect(visible) {
-        while (visible) {
-            delay(100)
-            AssistLink.tickAnnotations()
-            // 只有正在淡出的笔迹才需要按时间重绘；否则不必每 100ms 触发一次绘制。
-            val live = AssistLink.annotations.value
-            if (live.strokes.any { it.expiresAt != 0L && it.expiresAt > SystemClock.elapsedRealtime() }) {
-                now = SystemClock.elapsedRealtime()
-            }
-        }
-    }
-    // 按 id 增量维护笔画：画线时每条消息只改动当前这一条，不必重建全部。
-    val strokeCache = remember { LinkedHashMap<Long, LocalStroke>() }
-    remember(snapshot) {
-        val seen = HashSet<Long>(snapshot.strokes.size * 2 + 1)
-        for (item in snapshot.strokes) {
-            seen += item.id
-            val color = inkColor(item.color)
-            val old = strokeCache[item.id]
-            if (old != null && old.tool == item.tool && old.color == color &&
-                old.pts.size == item.points.size && old.done == item.done && old.doneAt == item.expiresAt) continue
-            val s = LocalStroke(item.id, item.tool, color)
-            s.done = item.done; s.doneAt = item.expiresAt
-            for (p in item.points) s.pts.add(Offset(p.x, p.y))
-            strokeCache[item.id] = s
-        }
-        val stale = strokeCache.entries.iterator()
-        while (stale.hasNext()) if (stale.next().key !in seen) stale.remove()
     }
     BackHandler(full && !showTools && !showEnd) { full = false }
     val imageSize = videoSize ?: bitmap?.let { it.width to it.height }
@@ -307,12 +281,7 @@ fun LiveScreen(onEnd: () -> Unit) {
                             }
                         )
                     } else if (bmp != null) Image(bmp.asImageBitmap(), "对方屏幕", Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
-                    if (strokeCache.isNotEmpty() || snapshot.pointer != null) {
-                        Canvas(Modifier.fillMaxSize()) {
-                            for (stroke in strokeCache.values) drawStroke(stroke, now, snapshot.persist)
-                            snapshot.pointer?.let { p -> drawCircle(Color.White.copy(alpha = 0.5f), 14.dp.toPx(), Offset(p.x * size.width, p.y * size.height)) }
-                        }
-                    }
+                    AnnotationLayer(visible, Modifier.fillMaxSize())
                     if (!readyToDraw) Box(Modifier.fillMaxSize().background(Color(0x55000000)), contentAlignment = Alignment.Center) {
                         Text(if (recovering) "画面已暂停，正在重连" else "等待共享画面就绪", color = Color.White, fontSize = 18.sp)
                     }
@@ -326,16 +295,16 @@ fun LiveScreen(onEnd: () -> Unit) {
             }
             RemoteNavigation("home", "桌面", readyToDraw)
         } else if (!full) Column(Modifier.fillMaxWidth().padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            PriorityToolbar(tool, snapshot.persist, readyToDraw && !showEnd, snapshot.strokes.isNotEmpty(),
+            PriorityToolbar(tool, persist, readyToDraw && !showEnd, hasStrokes,
                 onTool = { tool = it },
-                onUndo = { snapshot.strokes.lastOrNull()?.let { AssistLink.sendUndo(it.id) } },
+                onUndo = { AssistLink.annotations.value.strokes.lastOrNull()?.let { AssistLink.sendUndo(it.id) } },
                 onClear = { AssistLink.sendClear() }, onMore = { showTools = true })
         }
     }
     if (showTools && visible) {
         ModalBottomSheet(onDismissRequest = { showTools = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Ui.Bg) {
-            ToolOptions(tool, color, snapshot.persist, quality, auto, readyToDraw,
+            ToolOptions(tool, color, persist, quality, auto, readyToDraw,
                 if (rtc != null) "$route\n$stats" else "兼容模式\n网络往返 ${rtt}ms\n画面传输 ${age}ms\n解码 ${decodeMs}ms",
                 onTool = { tool = it; operating = false; showTools = false }, onColor = { color = it },
                 onPersist = { AssistLink.sendPersist(it) }, onQuality = { tier, automatic -> AssistLink.setQuality(tier, automatic) },
@@ -345,6 +314,53 @@ fun LiveScreen(onEnd: () -> Unit) {
 
     if (showEnd) AssistDialog(title = "结束协助？", text = "结束后双方停止共享并清除标记。", confirm = "结束协助", danger = true,
         onConfirm = { AssistLink.endSession(); onEnd() }, onDismiss = { showEnd = false })
+}
+
+@Composable
+private fun AnnotationLayer(visible: Boolean, modifier: Modifier = Modifier) {
+    // 只看标注快照；指针移动、笔迹增长和淡出都只重组这一层，
+    // 不再把视频容器和工具栏一起拖进重组。
+    val snapshot by AssistLink.annotations.collectAsState()
+    var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    LaunchedEffect(visible) {
+        if (!visible) return@LaunchedEffect
+        while (isActive) {
+            delay(100)
+            AssistLink.tickAnnotations()
+            // 只有正在淡出的笔迹才需要按时间重绘；否则不必每 100ms 触发一次绘制。
+            val live = AssistLink.annotations.value
+            if (live.strokes.any { it.expiresAt != 0L && it.expiresAt > SystemClock.elapsedRealtime() }) {
+                now = SystemClock.elapsedRealtime()
+            }
+        }
+    }
+    // 按 id 增量维护笔画：画线时每条消息只改动当前这一条，不必重建全部。
+    val strokeCache = remember { LinkedHashMap<Long, LocalStroke>() }
+    val strokes = remember(snapshot) {
+        val seen = HashSet<Long>(snapshot.strokes.size * 2 + 1)
+        for (item in snapshot.strokes) {
+            seen += item.id
+            val color = inkColor(item.color)
+            val old = strokeCache[item.id]
+            if (old != null && old.tool == item.tool && old.color == color &&
+                old.pts.size == item.points.size && old.done == item.done && old.doneAt == item.expiresAt) continue
+            val s = LocalStroke(item.id, item.tool, color)
+            s.done = item.done; s.doneAt = item.expiresAt
+            for (p in item.points) s.pts.add(Offset(p.x, p.y))
+            strokeCache[item.id] = s
+        }
+        val stale = strokeCache.entries.iterator()
+        while (stale.hasNext()) if (stale.next().key !in seen) stale.remove()
+        strokeCache.values.toList()
+    }
+    if (strokes.isNotEmpty() || snapshot.pointer != null) {
+        Canvas(modifier) {
+            for (stroke in strokes) drawStroke(stroke, now, snapshot.persist)
+            snapshot.pointer?.let { p ->
+                drawCircle(Color.White.copy(alpha = 0.5f), 14.dp.toPx(), Offset(p.x * size.width, p.y * size.height))
+            }
+        }
+    }
 }
 
 private fun inkColor(name: String): Color =

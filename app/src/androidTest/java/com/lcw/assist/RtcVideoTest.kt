@@ -51,6 +51,7 @@ class RtcVideoTest {
         var sender: RtcSession? = null
         try {
             prefs.onboarded = true
+            prefs.videoLegacy = false
             prefs.relayOnly = force
             prefs.savePairing(claim.getString("token"), self, other, "RTC test", "controller")
             inst.runOnMainSync {

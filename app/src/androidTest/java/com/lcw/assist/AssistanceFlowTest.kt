@@ -197,6 +197,17 @@ class AssistanceFlowTest {
         main { assertEquals("declined",AssistLink.endedReason.value) }
         request(); main { now += 60_000; AssistLink.pollDeadlines(); assertEquals("request_timeout",AssistLink.endedReason.value) }
     }
+
+    @Test fun defaultRequestSelectsLowLatencyLegacyChannel() {
+        launchPaired()
+        val id = request()
+        main {
+            val req = transport.sent.first { it.optString("t") == "req" }
+            assertEquals(id, req.getLong("sid"))
+            assertFalse("pref=${AssistLink.prefs.videoLegacy} req=$req", req.optBoolean("rtc", true))
+            assertTrue("pref=${AssistLink.prefs.videoLegacy} req=$req", req.optBoolean("legacy"))
+        }
+    }
     @Test fun offlineUnpairRetainsCredentialsAndResetDoesNotSucceed() {
         launchPaired(); var done = false
         main { AssistLink.unpair { done = true } }

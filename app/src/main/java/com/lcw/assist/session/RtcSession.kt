@@ -7,6 +7,7 @@ import android.view.Surface
 import com.lcw.assist.App
 import com.lcw.assist.net.RelayClient
 import com.lcw.assist.net.TurnTunnel
+import com.lcw.assist.util.AppLog
 import java.nio.ByteBuffer
 import org.json.JSONObject
 import org.webrtc.*
@@ -65,6 +66,26 @@ internal class RtcSession(
     private var selected = "视频连接中"
     private var ready = false
     private var remoteTrack: VideoTrack? = null
+    private var sender: RtpSender? = null
+    @Volatile private var targetFps = 20
+    private var lastForwardNs = 0L
+    private val capture = source?.capturerObserver
+
+    /**
+     * 在进编码器前做一次硬帧率门控，避免系统刷新率高于目标帧率时让 WebRTC 做无效适配。
+     * SurfaceTextureHelper 在回调返回后会释放自己的 VideoFrame 引用；丢帧直接 return，
+     * 这里不能再 release，否则会重复释放。
+     */
+    private val pacedSink = VideoSink { frame ->
+        if (closed) return@VideoSink
+        val fps = targetFps.coerceIn(1, 30)
+        val intervalNs = 1_000_000_000L / fps
+        val now = System.nanoTime()
+        if (lastForwardNs != 0L && now - lastForwardNs < intervalNs) return@VideoSink
+        lastForwardNs = now
+        capture?.onFrameCaptured(frame)
+    }
+
     private val render = VideoSink { frame ->
         if (!closed) {
             val w = frame.rotatedWidth
@@ -129,29 +150,48 @@ internal class RtcSession(
         val config = PeerConnection.RTCConfiguration(servers).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
+            // 屏幕共享由本端固定帧率和档位控制。关闭 WebRTC 的 CPU 过载降分辨率，
+            // 避免编码耗时短时抖动时反复降分辨率、发关键帧，造成画面忽清忽糊。
+            enableCpuOveruseDetection = false
             if (relayOnly) iceTransportsType = PeerConnection.IceTransportsType.RELAY
         }
         pc = requireNotNull(factory.createPeerConnection(config, observer))
         if (local != null) {
-            val sender = pc.addTrack(local, listOf("assist"))
-            sender.setParameters(sender.parameters.apply {
+            val trackSender = pc.addTrack(local, listOf("assist"))
+            sender = trackSender
+            trackSender.setParameters(trackSender.parameters.apply {
                 degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
             })
             val codecs = factory.getRtpSenderCapabilities(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO).codecs
             pc.transceivers.firstOrNull()?.setCodecPreferences(codecs.sortedBy { if (it.name == "H264") 0 else 1 })
             listen(pc.createDataChannel("assist", DataChannel.Init()))
-            val capture = source!!.capturerObserver
-            capture.onCapturerStarted(true)
-            helper!!.startListening { if (!closed) capture.onFrameCaptured(it) }
+            val capturer = requireNotNull(capture)
+            capturer.onCapturerStarted(true)
+            helper!!.startListening(pacedSink)
         }
         main.postDelayed({ if (!closed && !ready) failed() }, 18000)
     }
 
     @Synchronized fun resize(w: Int, h: Int, tier: String) {
         if (closed) return
+        val profile = videoProfile(tier)
+        targetFps = profile.fps
+        lastForwardNs = 0L
         helper?.setTextureSize(w, h)
-        source?.adaptOutputFormat(w, h, if (tier == "bad") 24 else 30)
-        pc.setBitrate(60000, null, when (tier) { "bad" -> 650000; "good" -> 2600000; else -> 1400000 })
+        source?.adaptOutputFormat(w, h, profile.fps)
+        sender?.let { trackSender ->
+            runCatching {
+                trackSender.setParameters(trackSender.parameters.apply {
+                    degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
+                    encodings.forEach { encoding ->
+                        encoding.minBitrateBps = minOf(profile.maxBitrateBps, 120_000)
+                        encoding.maxBitrateBps = profile.maxBitrateBps
+                        encoding.maxFramerate = profile.fps
+                    }
+                })
+            }
+        }
+        pc.setBitrate(60_000, null, profile.maxBitrateBps)
     }
 
     @Synchronized fun refresh() { if (!closed) helper?.forceFrame() }
@@ -159,12 +199,55 @@ internal class RtcSession(
     fun stats(result: (String) -> Unit) {
         pc.getStats { report ->
             val all = report.statsMap
-            val pair = all.values.firstOrNull { it.type == "transport" }?.members?.get("selectedCandidatePairId")
-            val rtt = (all[pair as? String]?.members?.get("currentRoundTripTime") as? Number)?.let { (it.toDouble() * 1000).toInt() }
-            val video = all.values.firstOrNull { it.type == "inbound-rtp" && it.members["kind"] == "video" }?.members
-            val fps = (video?.get("framesPerSecond") as? Number)?.toInt()
-            val codec = all[video?.get("codecId") as? String]?.members?.get("mimeType")?.toString()?.substringAfter('/')
-            post { result("视频往返 ${rtt ?: "—"} ms\n${codec ?: "视频"} · ${fps ?: "—"} 帧/秒") }
+            val transport = all.values.firstOrNull { it.type == "transport" }?.members
+            val pair = (transport?.get("selectedCandidatePairId") as? String)?.let { all[it]?.members }
+            fun candidateType(key: String): String? {
+                val id = pair?.get(key) as? String ?: return null
+                return all[id]?.members?.get("candidateType")?.toString()
+            }
+            fun perFrame(block: Map<String, Any>?, totalKey: String, countKey: String): Int? {
+                val total = (block?.get(totalKey) as? Number)?.toDouble() ?: return null
+                val count = (block?.get(countKey) as? Number)?.toLong() ?: return null
+                if (count <= 0L) return null
+                return (total * 1000.0 / count).toInt()
+            }
+            val rtt = (pair?.get("currentRoundTripTime") as? Number)?.let { (it.toDouble() * 1000).toInt() }
+            val inbound = all.values.firstOrNull { it.type == "inbound-rtp" && it.members["kind"] == "video" }?.members
+            val outbound = all.values.firstOrNull { it.type == "outbound-rtp" && it.members["kind"] == "video" }?.members
+            val codec = (inbound?.get("codecId") as? String ?: outbound?.get("codecId") as? String)
+                ?.let { all[it]?.members?.get("mimeType")?.toString()?.substringAfter('/') }
+            val inFps = (inbound?.get("framesPerSecond") as? Number)?.toInt()
+            val outFps = (outbound?.get("framesPerSecond") as? Number)?.toInt()
+            val inDropped = (inbound?.get("framesDropped") as? Number)?.toLong() ?: 0L
+            val nack = (inbound?.get("nackCount") as? Number)?.toLong() ?: 0L
+            val jitterMs = perFrame(inbound, "jitterBufferDelay", "jitterBufferEmittedCount")
+            val decodeMs = perFrame(inbound, "totalDecodeTime", "framesDecoded")
+            val encodeMs = perFrame(outbound, "totalEncodeTime", "framesEncoded")
+            val limit = outbound?.get("qualityLimitationReason")?.toString()?.takeIf { it != "none" }
+            val route = listOfNotNull(candidateType("localCandidateId"), candidateType("remoteCandidateId"))
+            val lines = mutableListOf<String>()
+            lines += "视频往返 ${rtt ?: "—"} ms"
+            val rate = when {
+                outFps != null && inFps == null -> "发 ${outFps} 帧/秒"
+                inFps != null && outFps == null -> "收 ${inFps} 帧/秒"
+                inFps != null && outFps != null -> "收 ${inFps} / 发 ${outFps} 帧/秒"
+                else -> "视频"
+            }
+            lines += "${codec ?: "视频"} · $rate"
+            if (route.isNotEmpty()) lines += "路由 ${route.joinToString(" → ")}"
+            val metrics = mutableListOf<String>()
+            jitterMs?.let { metrics += "抖动缓冲 ${it}ms" }
+            decodeMs?.let { metrics += "解码 ${it}ms" }
+            encodeMs?.let { metrics += "编码 ${it}ms" }
+            if (inDropped > 0) metrics += "丢帧 $inDropped"
+            if (nack > 0) metrics += "NACK $nack"
+            limit?.let { metrics += "限制 $it" }
+            if (metrics.isNotEmpty()) lines += metrics.joinToString(" · ")
+            val text = lines.joinToString("\n")
+            post {
+                AppLog.i("rtc", text.replace('\n', ' '))
+                result(text)
+            }
         }
     }
 

@@ -183,6 +183,7 @@ fun Root() {
     val profileRevision by AssistLink.profileRevision.collectAsState()
     LaunchedEffect(profileRevision) { role = AssistLink.prefs.role; onboarded = AssistLink.prefs.onboarded }
     val session by AssistLink.session.collectAsState()
+    val peerName by AssistLink.peerName.collectAsState()
 
     AppUpdatePrompt(enabled = onboarded && !showSettings && (paired || role == null)) { showSettings = true }
 
@@ -201,7 +202,7 @@ fun Root() {
         if (AssistLink.isHelpee && session == Session.REQUESTED) showSettings = false
     }
     if (!onboarded && AssistLink.isHelpee && session == Session.REQUESTED) {
-        AlertDialog(onDismissRequest = {}, title = { Text("${AssistLink.peerName.value} 想帮你看屏幕") },
+        AlertDialog(onDismissRequest = {}, title = { Text("$peerName 想帮你看屏幕") },
             text = { Text("${AssistLink.sharingNotice}同意后还需要完成系统屏幕共享授权。", fontSize = 18.sp) },
             confirmButton = { TextButton(onClick = {
                 ctx.startActivity(Intent(ctx, CaptureActivity::class.java).setAction(CaptureActivity.ACTION_ACCEPT).putExtra("sid", AssistLink.sid))

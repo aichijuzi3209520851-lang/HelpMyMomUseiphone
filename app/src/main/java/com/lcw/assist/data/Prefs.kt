@@ -27,6 +27,14 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("relay_only", false)
         set(value) = sp.edit { putBoolean("relay_only", value) }
 
+    /**
+     * 默认使用低延迟兼容通道（JPEG 经服务器中转）。
+     * 2.0.3 先恢复稳定流畅；关闭后由帮助方发起 WebRTC 直连/加密中继。
+     */
+    var videoLegacy: Boolean
+        get() = sp.getBoolean("video_legacy", true)
+        set(value) = sp.edit { putBoolean("video_legacy", value) }
+
     var host: String
         get() = sp.getString("host", Config.DEFAULT_HOST) ?: Config.DEFAULT_HOST
         set(v) { if (!paired) sp.edit {

@@ -124,11 +124,23 @@ fun SettingsScreen(onBack: () -> Unit, onReplayGuide: () -> Unit) {
             operationError?.let { NoticeBar(it, tone = Tone.Danger) }
 
             key(serverAddress) { ServerConnectionTest(paired) }
+            var lowLatency by remember { mutableStateOf(AssistLink.prefs.videoLegacy) }
+            AssistCard {
+                Text("视频通道", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Ui.TextPrimary)
+                Text(if (lowLatency) "低延迟兼容：JPEG 约 10 帧/秒、逐帧独立并丢弃旧帧，画面更稳。经服务器中转，服务器可读取共享内容；双方均需更新到本版。"
+                    else "WebRTC：优先直连并端到端加密。弱网或加密中继下可能抖动，可切回低延迟兼容对照；双方均需更新到本版。",
+                    fontSize = 16.sp, color = Ui.TextSecondary)
+                Spacer(Modifier.height(12.dp))
+                ActionButton(if (lowLatency) "切换到 WebRTC" else "切换到低延迟兼容", {
+                    lowLatency = !lowLatency
+                    AssistLink.prefs.videoLegacy = lowLatency
+                }, Modifier.fillMaxWidth())
+            }
             var onlyRelay by remember { mutableStateOf(AssistLink.prefs.relayOnly) }
             AssistCard {
-                Text("视频连接方式", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Ui.TextPrimary)
-                Text(if (onlyRelay) "仅用加密中继。对方看不到你的网络地址，可能增加延迟。双方都需使用 2.0 或以上版本。"
-                    else "优先直连，失败时尝试加密中继。直连会向对方和 Cloudflare 地址探测服务暴露网络地址。",
+                Text("WebRTC 连接方式", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Ui.TextPrimary)
+                Text(if (onlyRelay) "仅在 WebRTC 通道生效：只走加密中继，对方看不到你的网络地址，可能增加延迟。"
+                    else "仅在 WebRTC 通道生效：优先直连，失败时尝试加密中继。直连会向对方和 Cloudflare 探测服务暴露网络地址。",
                     fontSize = 16.sp, color = Ui.TextSecondary)
                 Spacer(Modifier.height(12.dp))
                 // 窄屏 + 1.5 倍字体下八个字符会在按钮里断成孤字，改用等长的六字标签并铺满卡片宽度

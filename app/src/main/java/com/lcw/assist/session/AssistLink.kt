@@ -237,9 +237,9 @@ object AssistLink {
                 val now = SystemClock.elapsedRealtime()
                 // 权限快照与 WebRTC 统计都要多次 IPC / native 遍历，降到每 6 秒一次
                 val slow = tick % 3 == 0
+                if (slow && _session.value == Session.LIVE) rtc.value?.stats { videoStats.value = it }
                 if (isController) {
                     if (_session.value == Session.LIVE) {
-                        if (slow) rtc.value?.stats { videoStats.value = it }
                         sendEcho()
                         val silent = now - maxOf(lastFrameAt, liveAt)
                         if (useRtc && silent > 20000) endSession(Proto.R_RECOVERY_TIMEOUT)
@@ -473,11 +473,12 @@ object AssistLink {
     @Volatile private var useRtc = false
     internal val sharingNotice: String
         get() = when {
-            !useRtc -> "对方使用兼容模式，中转服务器可以读取共享内容。建议双方先更新。"
+            !useRtc -> "低延迟兼容通道：中转服务器可以读取共享内容。可在设置切换为 WebRTC 直连。"
             relayOnly -> "本次只用加密中继，对方看不到你的网络地址。"
             else -> "优先加密直连，对方可见网络地址。可在设置中选择仅用中继。"
         }
     @Volatile private var relayOnly = false
+    @Volatile private var legacyActive = false
     @Volatile private var turn: JSONObject? = null
     internal val rtc = MutableStateFlow<RtcSession?>(null)
     val rtcSize = MutableStateFlow<Pair<Int, Int>?>(null)
@@ -491,16 +492,27 @@ object AssistLink {
     private fun sendS(o: JSONObject): Boolean {
         o.put("sid", currentSid).put("rev", _meta.value?.rev ?: 1)
         val type = o.optString(Proto.T)
-        if (type == Proto.REQ && relay is RelayClient) o.put("rtc", true).put("relayOnly", prefs.relayOnly)
-        if (type == Proto.ACCEPT && useRtc) o.put("rtc", true).put("relayOnly", relayOnly)
+        if (type == Proto.REQ) {
+            val wantRtc = !prefs.videoLegacy
+            o.put("rtc", wantRtc).put("relayOnly", prefs.relayOnly)
+            if (!wantRtc) o.put("legacy", true)
+        }
+        if (type == Proto.ACCEPT) {
+            if (useRtc) o.put("rtc", true).put("relayOnly", relayOnly)
+            else if (legacyActive) o.put("legacy", true)
+        }
         if (useRtc && type in privateTypes) return rtc.value?.send(o) == true
         return send(o)
     }
 
     private fun negotiate(o: JSONObject): Boolean {
         val supported = relay is RelayClient && o.optBoolean("rtc")
-        if (!supported && (useRtc || prefs.peerKey != null || prefs.relayOnly)) return false
+        val explicitLegacy = o.optBoolean("legacy")
+        // 显式 legacy 是帮助方在设置里选的低延迟兼容通道，允许覆盖旧版 peerKey 绑定；
+        // 未带 legacy 的不支持请求仍走原来的拒绝逻辑，避免旧客户端被静默降级。
+        if (!supported && !explicitLegacy && (useRtc || prefs.peerKey != null || prefs.relayOnly)) return false
         useRtc = supported
+        legacyActive = !supported
         relayOnly = prefs.relayOnly || o.optBoolean("relayOnly")
         turn = o.optJSONObject("turn")
         return true
@@ -524,7 +536,10 @@ object AssistLink {
                 }.onFailure { endSession(Proto.R_ERROR) }
             },
             message = { onText(it, secure = true) },
-            status = { route.value = it },
+            status = { value ->
+                route.value = value
+                if (value.startsWith("加密")) AppLog.i("rtc", "视频路由 $value")
+            },
             decoded = { w, h ->
                 lastFrameAt = SystemClock.elapsedRealtime()
                 rtcSize.value = w to h
@@ -871,7 +886,9 @@ object AssistLink {
         resumeSid = 0
         currentSid = Random.nextLong(1L, Long.MAX_VALUE)
         _session.value = Session.REQUESTED
-        warmRtc()
+        // 视频通道由帮助方选择；被协助方跟随请求里的 rtc/legacy 标记。
+        legacyActive = prefs.videoLegacy
+        if (!prefs.videoLegacy) warmRtc()
         sendS(Proto.obj(Proto.REQ))
         deadlines.request(currentSid)
         _timing.value = deadlines.snapshot()
@@ -1262,6 +1279,7 @@ object AssistLink {
         setGrant("")
         frameFeedback = false
         useRtc = false
+        legacyActive = false
         relayOnly = false
         turn = null
         currentSid = 0

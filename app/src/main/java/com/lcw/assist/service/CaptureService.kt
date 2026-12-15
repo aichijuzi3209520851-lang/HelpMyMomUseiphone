@@ -42,6 +42,7 @@ import com.lcw.assist.session.AssistLink
 import com.lcw.assist.session.Meta
 import com.lcw.assist.session.RtcSession
 import com.lcw.assist.session.Session
+import com.lcw.assist.session.legacyVideoProfile
 import com.lcw.assist.ui.InkOverlayView
 import com.lcw.assist.util.AppLog
 import java.io.ByteArrayOutputStream
@@ -94,6 +95,8 @@ class CaptureService : Service() {
     private var lastOrientation = 0
     private var lastSend = 0L
     private var lastHash = 0
+    private val crc = CRC32()
+    private val crcChunk = ByteArray(16 * 1024)
     private val retryLatest = object : Runnable {
         override fun run() {
             val bytes = cachedJpeg ?: return
@@ -124,7 +127,8 @@ class CaptureService : Service() {
                     return
                 }
             }
-            main.postDelayed(this, 50)
+            // 标注淡出在 10Hz 更新足够平滑，同时把常驻主线程开销减半。
+            main.postDelayed(this, 100)
         }
     }
 
@@ -396,7 +400,7 @@ class CaptureService : Service() {
                 }
                 ByteBuffer.wrap(compact)
             }
-            val hash = CRC32().apply { update(pixels) }.value.toInt()
+            val hash = checksum(pixels)
             if (hash == lastHash && cachedJpeg != null) {
                 skipped++
                 return
@@ -428,6 +432,22 @@ class CaptureService : Service() {
         }
     }
 
+    /** API 24/25 没有 CRC32.update(ByteBuffer)，分块读取后走所有版本都有的数组重载。 */
+    private fun checksum(buffer: ByteBuffer): Int {
+        crc.reset()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            crc.update(buffer)
+        } else {
+            val duplicate = buffer.duplicate()
+            while (duplicate.hasRemaining()) {
+                val count = minOf(duplicate.remaining(), crcChunk.size)
+                duplicate.get(crcChunk, 0, count)
+                crc.update(crcChunk, 0, count)
+            }
+        }
+        return crc.value.toInt()
+    }
+
     private fun compress(bmp: Bitmap): ByteArray {
         encodeBuffer.reset()
         bmp.compress(Bitmap.CompressFormat.JPEG, qualityOf(tier), encodeBuffer)
@@ -451,19 +471,11 @@ class CaptureService : Service() {
         }
     }
 
-    private fun fpsOf(t: String) = when (t) {
-        "good" -> 15
-        "mid" -> 20
-        else -> 24
-    }
+    private fun fpsOf(t: String) = legacyVideoProfile(t).fps
 
-    private fun qualityOf(t: String) = when (t) {
-        "good" -> 60
-        "mid" -> 50
-        else -> 35
-    }
+    private fun qualityOf(t: String) = legacyVideoProfile(t).jpegQuality
 
-    private fun longEdgeOf(t: String) = when (t) { "bad" -> 640; "mid" -> 880; else -> CAPTURE_LONG_EDGE }
+    private fun longEdgeOf(t: String) = legacyVideoProfile(t).longEdge
 
     private fun realSize(): Pair<Int, Int> {
         val wm = getSystemService(WindowManager::class.java)
@@ -586,7 +598,6 @@ class CaptureService : Service() {
         private const val EXTRA_CODE = "code"
         private const val EXTRA_DATA = "data"
         private const val NOTIF = 1004
-        private const val CAPTURE_LONG_EDGE = 1180
 
         fun start(ctx: Context, code: Int, data: Intent, sid: Long) {
             val i = Intent(ctx, CaptureService::class.java)
