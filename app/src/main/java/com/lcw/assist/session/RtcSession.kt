@@ -19,6 +19,8 @@ internal object RtcEngine {
             .setEnableInternalTracer(false).createInitializationOptions())
         Logging.enableLogToDebugOutput(Logging.Severity.LS_WARNING)
         PeerConnectionFactory.builder()
+            // 屏幕交互优先及时播放，限制切换分辨率时自适应缓冲的目标值。
+            .setFieldTrials("WebRTC-ForcePlayoutDelay/min_ms:0,max_ms:60/")
             .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl.eglBaseContext, true, true))
             .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext))
             .createPeerConnectionFactory()
@@ -31,6 +33,17 @@ internal object RtcEngine {
      */
     fun warmUp() { runCatching { factory } }
 }
+
+/** RTC 采样中可写入排障文本的数值，避免只留下展示字符串。 */
+internal data class RtcMetrics(
+    val rttMs: Int? = null,
+    val inFps: Int? = null,
+    val outFps: Int? = null,
+    val jitterMs: Int? = null,
+    val decodeMs: Int? = null,
+    val encodeMs: Int? = null,
+    val playback: PlaybackWindow? = null,
+)
 
 /** 一轮屏幕共享只创建一个 PeerConnection，禁止采集麦克风和摄像头。 */
 internal class RtcSession(
@@ -64,26 +77,37 @@ internal class RtcSession(
     private var lastFrame = 0L
     private var lastSize = 0
     private var selected = "视频连接中"
-    private var ready = false
+    @Volatile private var ready = false
     private var remoteTrack: VideoTrack? = null
     private var sender: RtpSender? = null
-    @Volatile private var targetFps = 20
-    private var lastForwardNs = 0L
+    private var captureSize: Pair<Int, Int>? = null
+    @Volatile private var profile = videoProfile("mid")
     private val capture = source?.capturerObserver
+    private val pacer = FramePacer()
+    private var lastTextureNs = Long.MIN_VALUE
+    private val settle = Runnable { if (!closed) helper?.forceFrame() }
 
-    /**
-     * 在进编码器前做一次硬帧率门控，避免系统刷新率高于目标帧率时让 WebRTC 做无效适配。
-     * SurfaceTextureHelper 在回调返回后会释放自己的 VideoFrame 引用；丢帧直接 return，
-     * 这里不能再 release，否则会重复释放。
-     */
+    // SurfaceTextureHelper 只保留最新纹理。停滚后补送末帧，再给编码器一次细化文字的机会。
+    // forceFrame 沿用纹理时间戳，用它区分重复帧；送编码器的时间必须单调递增。
     private val pacedSink = VideoSink { frame ->
         if (closed) return@VideoSink
-        val fps = targetFps.coerceIn(1, 30)
-        val intervalNs = 1_000_000_000L / fps
+        val handler = requireNotNull(helper).handler
+        if (lastTextureNs != frame.timestampNs) {
+            lastTextureNs = frame.timestampNs
+            handler.removeCallbacks(settle)
+            handler.postDelayed(settle, 65)
+            handler.postDelayed(settle, 280)
+        }
+        val target = profile
         val now = System.nanoTime()
-        if (lastForwardNs != 0L && now - lastForwardNs < intervalNs) return@VideoSink
-        lastForwardNs = now
-        capture?.onFrameCaptured(frame)
+        if (!pacer.accept(now, target.fps)) return@VideoSink
+        val buffer = frame.buffer
+        val (w, h) = videoSize(buffer.width, buffer.height, target.longEdge)
+        // cropAndScale 在纹理上变换采样坐标，避免读回 CPU。只释放本次持有的引用。
+        val scaled = if (w == buffer.width && h == buffer.height) buffer.also { it.retain() }
+            else buffer.cropAndScale(0, 0, buffer.width, buffer.height, w, h)
+        val output = VideoFrame(scaled, frame.rotation, now)
+        try { capture?.onFrameCaptured(output) } finally { output.release() }
     }
 
     private val render = VideoSink { frame ->
@@ -174,11 +198,13 @@ internal class RtcSession(
 
     @Synchronized fun resize(w: Int, h: Int, tier: String) {
         if (closed) return
-        val profile = videoProfile(tier)
-        targetFps = profile.fps
-        lastForwardNs = 0L
-        helper?.setTextureSize(w, h)
-        source?.adaptOutputFormat(w, h, profile.fps)
+        profile = videoProfile(tier)
+        val initial = captureSize == null
+        val changed = captureSize != (w to h)
+        if (changed) {
+            captureSize = w to h
+            helper?.setTextureSize(w, h)
+        }
         sender?.let { trackSender ->
             runCatching {
                 trackSender.setParameters(trackSender.parameters.apply {
@@ -191,12 +217,16 @@ internal class RtcSession(
                 })
             }
         }
-        pc.setBitrate(60_000, null, profile.maxBitrateBps)
+        val start = if (initial) minOf(1_200_000, profile.maxBitrateBps) else null
+        pc.setBitrate(60_000, start, profile.maxBitrateBps)
+        if (ready && !changed) helper?.forceFrame()
     }
 
     @Synchronized fun refresh() { if (!closed) helper?.forceFrame() }
 
-    fun stats(result: (String) -> Unit) {
+    private var previous: PlaybackTotals? = null
+
+    fun stats(result: (String) -> Unit, metrics: (RtcMetrics) -> Unit = {}) {
         pc.getStats { report ->
             val all = report.statsMap
             val transport = all.values.firstOrNull { it.type == "transport" }?.members
@@ -220,8 +250,17 @@ internal class RtcSession(
             val outFps = (outbound?.get("framesPerSecond") as? Number)?.toInt()
             val inDropped = (inbound?.get("framesDropped") as? Number)?.toLong() ?: 0L
             val nack = (inbound?.get("nackCount") as? Number)?.toLong() ?: 0L
-            val jitterMs = perFrame(inbound, "jitterBufferDelay", "jitterBufferEmittedCount")
-            val decodeMs = perFrame(inbound, "totalDecodeTime", "framesDecoded")
+            val totals = inbound?.let {
+                PlaybackTotals(it["ssrc"]?.toString() ?: return@let null,
+                    (it["framesDecoded"] as? Number)?.toLong() ?: return@let null, inDropped,
+                    (it["jitterBufferEmittedCount"] as? Number)?.toLong() ?: return@let null,
+                    (it["jitterBufferDelay"] as? Number)?.toDouble() ?: return@let null,
+                    (it["totalDecodeTime"] as? Number)?.toDouble() ?: return@let null)
+            }
+            val window = totals?.since(previous, rtt)
+            previous = totals
+            val jitterMs = window?.bufferMs ?: perFrame(inbound, "jitterBufferDelay", "jitterBufferEmittedCount")
+            val decodeMs = window?.decodeMs ?: perFrame(inbound, "totalDecodeTime", "framesDecoded")
             val encodeMs = perFrame(outbound, "totalEncodeTime", "framesEncoded")
             val limit = outbound?.get("qualityLimitationReason")?.toString()?.takeIf { it != "none" }
             val route = listOfNotNull(candidateType("localCandidateId"), candidateType("remoteCandidateId"))
@@ -233,7 +272,9 @@ internal class RtcSession(
                 inFps != null && outFps != null -> "收 ${inFps} / 发 ${outFps} 帧/秒"
                 else -> "视频"
             }
-            lines += "${codec ?: "视频"} · $rate"
+            val video = inbound ?: outbound
+            val size = video?.get("frameWidth")?.let { " · ${it}×${video["frameHeight"]}" }.orEmpty()
+            lines += "${codec ?: "视频"} · $rate$size"
             if (route.isNotEmpty()) lines += "路由 ${route.joinToString(" → ")}"
             val metrics = mutableListOf<String>()
             jitterMs?.let { metrics += "抖动缓冲 ${it}ms" }
@@ -246,6 +287,7 @@ internal class RtcSession(
             val text = lines.joinToString("\n")
             post {
                 AppLog.i("rtc", text.replace('\n', ' '))
+                metrics(RtcMetrics(rtt, inFps, outFps, jitterMs, decodeMs, encodeMs, window))
                 result(text)
             }
         }
@@ -321,11 +363,15 @@ internal class RtcSession(
         sink = null
         remoteTrack?.removeSink(render)
         helper?.stopListening()
+        helper?.handler?.removeCallbacks(settle)
+        capture?.onCapturerStopped()
+        // 先停止产帧并断开编码器，再关闭连接。信令线程停止派发后才释放通道和轨道。
+        sender?.setTrack(null, false)
+        pc.close()
         channel?.unregisterObserver()
         channel?.dispose()
         pc.dispose()
         local?.dispose()
-        source?.capturerObserver?.onCapturerStopped()
         source?.dispose()
         surface?.release()
         helper?.dispose()

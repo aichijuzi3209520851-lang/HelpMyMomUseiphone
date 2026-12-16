@@ -162,8 +162,8 @@ fun SettingsScreen(onBack: () -> Unit, onReplayGuide: () -> Unit) {
             var lowLatency by remember { mutableStateOf(AssistLink.prefs.videoLegacy) }
             AssistCard {
                 Text("视频通道", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Ui.TextPrimary)
-                Text(if (lowLatency) "低延迟兼容：JPEG 约 10 帧/秒、逐帧独立并丢弃旧帧，画面更稳。经服务器中转，服务器可读取共享内容；双方均需更新到本版。"
-                    else "WebRTC：优先直连并端到端加密。弱网或加密中继下可能抖动，可切回低延迟兼容对照；双方均需更新到本版。",
+                Text(if (lowLatency) "兼容模式使用 JPEG，目标 8–15 帧/秒。经服务器中转，服务器可读取共享内容。"
+                    else "WebRTC 端到端加密。自动画质根据接收情况调整，最高长边 1920 像素、目标 30 帧/秒。协助中可在“画质与工具”里手动选档。",
                     fontSize = 16.sp, color = Ui.TextSecondary)
                 Spacer(Modifier.height(12.dp))
                 ActionButton(if (lowLatency) "切换到 WebRTC" else "切换到低延迟兼容", {

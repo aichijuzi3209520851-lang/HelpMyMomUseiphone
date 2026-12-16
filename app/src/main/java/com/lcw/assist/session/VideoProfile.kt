@@ -1,10 +1,7 @@
 package com.lcw.assist.session
 
-/**
- * 屏幕共享的画质档位。长边决定文字可读性，fps 和码率决定编码器、网络与设备发热。
- * 旧版 10fps 的 JPEG 画面之所以更稳定，是把每帧预算抬高、并限制出帧频率；
- * WebRTC 同样需要限制目标帧率，不能让系统刷新率带着编码器跑。
- */
+import kotlin.math.roundToInt
+
 internal data class VideoProfile(
     val longEdge: Int,
     val fps: Int,
@@ -12,16 +9,39 @@ internal data class VideoProfile(
     val jpegQuality: Int,
 )
 
-/** WebRTC 通道：低帧率、高单帧预算，优先保证帧间隔稳定与文字清晰。 */
+/** 固定采集上限，在纹理上按档位缩放，换档不重建虚拟显示或重置标注。 */
 internal fun videoProfile(tier: String): VideoProfile = when (tier) {
-    "good" -> VideoProfile(1180, 24, 3_000_000, 60)
-    "bad" -> VideoProfile(640, 15, 900_000, 35)
-    else -> VideoProfile(880, 20, 1_800_000, 50)
+    "good" -> VideoProfile(1920, 30, 6_000_000, 0)
+    "bad" -> VideoProfile(768, 20, 1_000_000, 0)
+    else -> VideoProfile(1280, 30, 3_200_000, 0)
 }
 
-/** 兼容 JPEG 通道：回到旧版每帧独立、约 8–12 帧/秒的轻量节奏。 */
+internal fun videoSize(width: Int, height: Int, longEdge: Int): Pair<Int, Int> {
+    val scale = (longEdge.toDouble() / maxOf(width, height)).coerceAtMost(1.0)
+    fun even(px: Int) = ((px * scale).roundToInt() / 2 * 2).coerceAtLeast(2)
+    return even(width) to even(height)
+}
+
+/** 按累计截止时间采样。抖动不累积，长停顿后不补发历史帧。仅由纹理线程调用。 */
+internal class FramePacer {
+    private var due = 0L
+    private var fps = 0
+
+    fun accept(nowNs: Long, target: Int): Boolean {
+        val step = 1_000_000_000L / target
+        if (target != fps || nowNs - due >= step) {
+            fps = target
+            due = nowNs
+        }
+        if (nowNs + 2_000_000 < due) return false
+        due += step
+        return true
+    }
+}
+
+/** 兼容 JPEG 通道：8–15 帧/秒，略降单帧质量预算，优先缩短编码和排队耗时。 */
 internal fun legacyVideoProfile(tier: String): VideoProfile = when (tier) {
-    "good" -> VideoProfile(1180, 12, 0, 60)
+    "good" -> VideoProfile(1180, 15, 0, 55)
     "bad" -> VideoProfile(640, 8, 0, 35)
-    else -> VideoProfile(880, 10, 0, 50)
+    else -> VideoProfile(880, 12, 0, 45)
 }

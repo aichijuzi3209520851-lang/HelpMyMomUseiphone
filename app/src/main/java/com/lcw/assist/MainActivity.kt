@@ -829,6 +829,10 @@ private fun HelpeeHome(setup: Boolean, onSetupDone: () -> Unit) {
                 receiving && !perms.service -> ActionButton("重新启动接收", { AssistLink.setReceiving(true) }, Modifier.fillMaxWidth())
             }
         }
+        if (session == Session.IDLE && receiving && perms.notif && perms.overlay && !perms.battery) {
+            ActionButton("允许后台运行", { openPerm(ctx, "battery") }, Modifier.fillMaxWidth(), outlined = true)
+            Text("关闭电池优化，降低切到相机、游戏等应用时协助被系统终止的概率。", color = Ui.TextSecondary)
+        }
         if (session == Session.IDLE && !perms.a11y) {
             ActionButton("开启代操作权限（可选）", { openPerm(ctx, "a11y") }, Modifier.fillMaxWidth(), outlined = true)
             Text("在无障碍设置中开启「远程协助」。每次仍需你单独同意。", color = Ui.TextSecondary)

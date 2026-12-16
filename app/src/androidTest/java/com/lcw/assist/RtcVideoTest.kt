@@ -1,6 +1,8 @@
 package com.lcw.assist
 
 import android.graphics.Color
+import android.graphics.Paint
+import android.os.SystemClock
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -51,7 +53,6 @@ class RtcVideoTest {
         var sender: RtcSession? = null
         try {
             prefs.onboarded = true
-            prefs.videoLegacy = false
             prefs.relayOnly = force
             prefs.savePairing(claim.getString("token"), self, other, "RTC test", "controller")
             inst.runOnMainSync {
@@ -109,6 +110,7 @@ class RtcVideoTest {
                     Thread.sleep(500)
                     assertFalse(AssistLink.control.value)
                     assertEquals(1, AssistLink.meta.value?.rev)
+                    if (!force) scrollingText(requireNotNull(sender))
                     return
                 }
             }
@@ -119,6 +121,31 @@ class RtcVideoTest {
             stop?.invoke()
             pair.cancel()
             try { client.unpair() } finally { prefs.clearAll(); client.shutdown() }
+        }
+    }
+
+    /** 使用同一 Surface 连续滚动文字，核对接收端实际解码尺寸。 */
+    private fun scrollingText(sender: RtcSession) {
+        val surface = requireNotNull(sender.surface)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK; textSize = 32f }
+        val inst = InstrumentationRegistry.getInstrumentation()
+        for ((tier, edge) in listOf("bad" to 768, "mid" to 1280, "good" to 1920)) {
+            inst.runOnMainSync { sender.resize(1080, 1920, tier) }
+            val start = SystemClock.elapsedRealtime()
+            var matched = false
+            while (SystemClock.elapsedRealtime() - start < 5000) {
+                val canvas = surface.lockCanvas(null)
+                canvas.drawColor(Color.WHITE)
+                val offset = ((SystemClock.elapsedRealtime() - start) % 480) / 10f
+                for (row in 1..41) {
+                    canvas.drawText("Line $row   0123456789   Android   远程协助", 24f, row * 48f - offset, paint)
+                }
+                surface.unlockCanvasAndPost(canvas)
+                if (AssistLink.rtcSize.value?.second == edge) matched = true
+                Thread.sleep(16)
+            }
+            android.util.Log.i("RtcScroll", "$tier ${AssistLink.videoStats.value}")
+            assertTrue("tier=$tier size=${AssistLink.rtcSize.value} ${AssistLink.videoStats.value}", matched)
         }
     }
 }
@@ -180,7 +207,7 @@ class RtcProjectionTest {
             compose.waitUntil(22000) { size.get() > 0 && meta.get() != null }
             assertTrue(meta.get().getString("grant").isEmpty())
             assertNotNull(prefs.peerKey)
-            for ((tier, edge) in listOf("bad" to 640, "mid" to 880, "good" to 1180)) {
+            for ((tier, edge) in listOf("bad" to 768, "mid" to 1280, "good" to 1920)) {
                 inst.runOnMainSync { receiver!!.send(Proto.obj("quality").put("sid", sid).put("tier",tier)) }
                 compose.waitUntil(12000) { size.get() == edge }
             }

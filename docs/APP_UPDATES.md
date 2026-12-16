@@ -1,10 +1,10 @@
 # App 在线更新
 
-当前发布版本 **v2.0.4 / versionCode 14**，2026-12-16。更新文件存放在既有服务器，源码继续保存在 GitHub。
+当前发布版本 **v2.1.0 / versionCode 16**，2026-12-16。更新文件存放在既有服务器，源码继续保存在 GitHub。
 
 ## 手机使用方法
 
-1. v1.4.1 及更早版本没有更新功能，先手动覆盖安装一次 `assist-v2.0.4-release.apk`，不要卸载旧 App。
+1. v1.4.1 及更早版本没有更新功能，先手动覆盖安装一次 `assist-v2.1.0-release.apk`，不要卸载旧 App。
 2. 两种身份都可打开「设置 → 应用更新」。启动 App、当前没有协助时也会自动检查版本；自动检查在同一进程内最多每 6 小时一次，重新启动进程后可再次检查。
 3. 发现新版会显示版本和更新内容。点击「下载更新」开始下载，页面显示百分比，可以取消、重试。不会自动下载 APK，使用移动网络会产生流量。
 4. 校验通过后点击「安装更新」。Android 8 及以上首次可能要求允许本应用「安装未知应用」，返回后进入系统安装确认。不同厂商系统可能还有额外确认。
@@ -39,7 +39,9 @@
 ├── assist-v2.0.1-release.apk
 ├── assist-v2.0.2-release.apk
 ├── assist-v2.0.3-release.apk
-└── assist-v2.0.4-release.apk
+├── assist-v2.0.4-release.apk
+├── assist-v2.0.5-release.apk
+└── assist-v2.1.0-release.apk
 ```
 
 Nginx `location ^~ /assist/updates/` 直接读取该目录，关闭目录列表、发送 `Cache-Control: no-cache`。它优先于 `/assist` 中转反代，不需要 Python 接口、鉴权令牌或数据库迁移。目录 755、公开文件 644；禁止放置密钥、配置、数据库和测试画面。
@@ -48,13 +50,13 @@ Nginx `location ^~ /assist/updates/` 直接读取该目录，关闭目录列表�
 
 ```json
 {
-  "versionCode": 14,
-  "versionName": "2.0.4",
-  "apk": "assist-v2.0.4-release.apk",
-  "size": 31400569,
-  "sha256": "f70342a861055049af2d74727b5b39c40eaa808d6b69d63dba63e3c8f8433dcd",
-  "minSdk": 24,
-  "notes": "请两台手机都更新。新增本机名称：设置里可自定义，配对时对方直接看到名称，已配对在线设备会同步改名，无需重新配对；新增更明确的代操作模式：被协助方每次选择「共享并允许本次代操作」，帮助方切到操作后可点击、滑动、返回上一级、回桌面；修复低延迟兼容通道下拖动和滑动不生效的问题。视频通道仍默认低延迟兼容。"
+  "versionCode": 16,
+  "versionName": "2.1.0",
+  "apk": "assist-v2.1.0-release.apk",
+  "sha256": "9d9f40e918b906d26fce8d0f408e44e9b7aa9794de83edd76f58206cd910199d",
+  "size": 31411625,
+  "notes": "建议两台手机都升级。默认改用端到端加密的 WebRTC，优先直连，直连会向对方和探测服务显示网络地址，可在设置里选仅用中继。已手动选择 JPEG 兼容模式的帮助方，请在设置 → 视频通道切到 WebRTC。均衡和高清目标 30 帧/秒，高清长边最高 1920 像素。自动画质根据缓冲、解码和丢帧情况换档，停滚后补送文字细节。实际效果取决于设备和网络，可在画质与工具中选档并查看实际分辨率和帧率。",
+  "minSdk": 24
 }
 ```
 
@@ -74,10 +76,10 @@ Nginx `location ^~ /assist/updates/` 直接读取该目录，关闭目录列表�
 PowerShell 生成清单的示例（先把变量改为本次构建的版本）：
 
 ```powershell
-$apk = Get-Item ./assist-v2.0.4-release.apk
+$apk = Get-Item ./assist-v2.1.0-release.apk
 $manifest = [ordered]@{
-    versionCode = 14
-    versionName = '2.0.4'
+    versionCode = 16
+    versionName = '2.1.0'
     apk = $apk.Name
     sha256 = (Get-FileHash -LiteralPath $apk.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
     size = $apk.Length
@@ -95,7 +97,7 @@ $manifest = [ordered]@{
 curl --fail --cacert /etc/nginx/ssl/assist.crt \
   https://8.130.152.212/assist/updates/latest.json
 curl --fail --cacert /etc/nginx/ssl/assist.crt \
-  https://8.130.152.212/assist/updates/assist-v2.0.4-release.apk | sha256sum
+  https://8.130.152.212/assist/updates/assist-v2.1.0-release.apk | sha256sum
 curl --fail --cacert /etc/nginx/ssl/assist.crt \
   https://8.130.152.212/assist/health
 ```
@@ -110,6 +112,30 @@ curl --fail --cacert /etc/nginx/ssl/assist.crt \
 - 大小、摘要、版本或签名不符：重新核对发布清单和实际 APK，保留失败证据，不允许跳过校验。
 - 无法安装：结束协助，允许该来源安装，确认系统存储空间与厂商安装提示；取消后可重新点击安装。
 - 如需撤销首次 Nginx 改动，恢复 `/opt/assist/backups/20261212-ota/assist.conf`，`nginx -t` 后 reload。无需恢复数据库、证书或重启中转。
+
+## v2.1.0 发布验证
+
+2026-12-16 发布。原正式签名证书 SHA-256 `083b376a5a1dd5d854a885910dd77a3d17d22e5207a0e045ce6740a6bec19eec`，包名 `com.lcw.assist`，versionCode 16，minSdk 24，targetSdk 37。APK 长度和摘要见上方清单。JVM 单测 32 项通过，lintDebug 为 0 错误、10 警告，assembleRelease 通过。
+
+在 API 37 只读模拟器中，8 项协助流程测试和强制加密中继测试通过。直连测试在同一模拟器中使用两个 WebRTC 端点，发送合成滚动文字，每档 5 秒。首次压力测试结束时原生信令线程崩溃一次，调整断开轨道、关闭连接和释放通道的顺序后，连续三轮完成。尚未确认崩溃根因。以下是每档结束时最近一次接收端统计，括号中为抖动缓冲时间。部分测试与构建同时运行。
+
+| 接收尺寸 | 第一轮 | 第二轮 | 第三轮 |
+| --- | --- | --- | --- |
+| 432×768 | 21 fps（48 ms） | 20 fps（54 ms） | 15 fps（73 ms） |
+| 720×1280 | 27 fps（27 ms） | 19 fps（50 ms） | 11 fps（84 ms） |
+| 1080×1920 | 23 fps（3 ms） | 12 fps（23 ms） | 16 fps（21 ms） |
+
+使用 VP8 手动切档，统计仅反映各次采样。未测真实双机投屏、跨网自动换档、长时间发热和触摸到显示的端到端延迟。接收端采用 [WebRTC 播放时延参数](https://webrtc.googlesource.com/src/+/refs/heads/main/video/rtp_video_stream_receiver2.cc)，后续升级依赖时应复核该实验配置。
+
+服务器旧清单已备份到 `/opt/assist/backups/ota-20261216-v210/latest.json`。APK 通过公网完整比对后，同目录原子替换清单。公网清单 SHA-256 为 `40fda48ba25751b0a2249335cff9d26274d40571b93dcf7168f640753d01242f`，完整包 SHA-256 与本地一致，健康检查通过。中转未重启。模拟器正式 v2.0.5 自动提示新版，经 App 下载、校验、系统确认安装后，系统报告 v2.1.0（16）。重新打开后帮助方身份和测试家人 Test Phone 保留，视频通道已默认使用 WebRTC。
+
+## v2.0.5 发布验证
+
+2026-12-16 用原正式签名（证书 SHA-256 `083b376a…9eec`）构建。`aapt2 dump badging` 确认 versionCode 15 / versionName 2.0.5 / minSdk 24 / targetSdk 37；`apksigner verify --print-certs` 签名一致。APK 为 31,407,197 字节，SHA-256 `bfd9aa5067a9f8f9324c094a3705d9c296918358335662097f0cac7e52c23b88`。JVM 单测 29 项、`lintDebug` 0 error（新增 BatteryLife、ObsoleteSdkInt 警告）、`assembleRelease` 通过。
+
+发布：scp 到 `/tmp` 核对摘要后 `sudo install -m 644` 到 `/opt/assist/updates/assist-v2.0.5-release.apk`；旧清单备份到 `/opt/assist/backups/ota-20261216-v205/latest.json`（SHA-256 `1ecd49cb262e2300ed9014c3749f6cf720171e6b100d63b9af4a803d0792d4d4`），新清单先写入 `latest.json.pending` 再同目录 `mv` 原子替换。服务器本机经公网 HTTPS 与 `/etc/nginx/ssl/assist.crt` 校验清单（SHA-256 `356b796e229fed201a13810931d7dcb78fedf51676c9f845e1258a8082b52bb2`）和完整 APK，`/assist/health` 返回 ok。更新目录保留 v1.5.0 至 v2.0.5 七份正式包。未运行 `server/deploy.sh`，中转服务与数据库未改动。
+
+验证范围：本次只有 JVM 单测、lint 与 Release 构建；未连接真机或模拟器，未执行安装及 App 内下载→系统安装更新路径。双真机画面帧率、延迟、打开具体应用后的退出原因仍待复测；新排障文本会给出会话结束原因与上次进程退出原因。详见 [v2.0.5 修复记录](VIDEO_STABILITY_V2_0_5.md)。
 
 ## v2.0.4 发布验证
 

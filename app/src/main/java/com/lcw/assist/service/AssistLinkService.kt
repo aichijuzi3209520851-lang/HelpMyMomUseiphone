@@ -118,7 +118,18 @@ class AssistLinkService : Service() {
             .setSilent(true)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setContentIntent(open)
-            .apply { if (AssistLink.isController) addAction(0, if (AssistLink.session.value == Session.LIVE) "返回看屏" else "返回协助", open) }
+            .apply {
+                if (AssistLink.isController) addAction(0, if (AssistLink.session.value == Session.LIVE) "返回看屏" else "返回协助", open)
+                else if (AssistLink.session.value == Session.PAUSED) addAction(0, "继续共享", PendingIntent.getActivity(
+                    this@AssistLinkService, 17,
+                    Intent(this@AssistLinkService, CaptureActivity::class.java)
+                        .setAction(CaptureActivity.ACTION_RESUME)
+                        .setData(("assist://resume/${AssistLink.sid}").toUri())
+                        .putExtra("sid", AssistLink.sid)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    PI,
+                ))
+            }
             .addAction(0, if (AssistLink.isController) "结束协助" else "停止接收协助", stop)
             .build()
     }
@@ -227,8 +238,8 @@ class AssistLinkService : Service() {
             s.nm().notify(NOTIF_REQ, n)
         }
 
-        /** 锁屏或旋转导致中断：点"继续"重新走一次授权。 */
-        fun notifyInterrupted() {
+        /** 锁屏、旋转或系统停止投屏：点"继续"重新走一次授权。 */
+        fun notifyInterrupted(reason: String = Proto.R_SYSTEM) {
             val s = instance ?: return
             val resume = PendingIntent.getActivity(
                 s, 13,
@@ -239,10 +250,15 @@ class AssistLinkService : Service() {
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 PI,
             )
+            val body = when (reason) {
+                Proto.R_LOCKED -> "解锁后点这里继续，再点一次“开始”就能接着帮你"
+                else -> "系统或受保护页面停止了投屏。点这里重新授权后继续共享"
+            }
             val n = NotificationCompat.Builder(s, App.CH_LINK)
                 .setSmallIcon(R.drawable.ic_stat_assist)
                 .setContentTitle("刚才的协助中断了")
-                .setContentText("点这里继续，再点一次“开始”就能接着帮你")
+                .setContentText(body)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                 .setDefaults(Notification.DEFAULT_ALL)

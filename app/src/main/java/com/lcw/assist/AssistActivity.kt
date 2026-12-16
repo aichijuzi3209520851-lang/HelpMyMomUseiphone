@@ -142,6 +142,7 @@ fun LiveScreen(onEnd: () -> Unit) {
     val videoSize by AssistLink.rtcSize.collectAsState()
     val route by AssistLink.route.collectAsState()
     val stats by AssistLink.videoStats.collectAsState()
+    val captureInfo by AssistLink.captureInfo.collectAsState()
     val age by AssistLink.frameAge.collectAsState()
     val rtt by AssistLink.rtt.collectAsState()
     val decodeMs by AssistLink.decodeMs.collectAsState()
@@ -312,7 +313,8 @@ fun LiveScreen(onEnd: () -> Unit) {
         ModalBottomSheet(onDismissRequest = { showTools = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Ui.Bg) {
             ToolOptions(tool, color, persist, quality, auto, readyToDraw,
-                if (rtc != null) "$route\n$stats" else "兼容模式\n网络往返 ${rtt}ms\n画面传输 ${age}ms\n解码 ${decodeMs}ms",
+                if (rtc != null) "$route\n$stats" else "兼容模式\n网络往返 ${rtt}ms\n画面传输 ${age}ms\n解码 ${decodeMs}ms" +
+                    if (captureInfo.isEmpty()) "" else "\n采集：${captureInfo}",
                 onTool = { tool = it; operating = false; showTools = false }, onColor = { color = it },
                 onPersist = { AssistLink.sendPersist(it) }, onQuality = { tier, automatic -> AssistLink.setQuality(tier, automatic) },
                 onClear = { AssistLink.sendClear() })

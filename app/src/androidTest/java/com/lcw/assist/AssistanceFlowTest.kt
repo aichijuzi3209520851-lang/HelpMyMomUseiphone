@@ -198,7 +198,18 @@ class AssistanceFlowTest {
         request(); main { now += 60_000; AssistLink.pollDeadlines(); assertEquals("request_timeout",AssistLink.endedReason.value) }
     }
 
-    @Test fun defaultRequestSelectsLowLatencyLegacyChannel() {
+    @Test fun defaultRequestSelectsEncryptedVideo() {
+        launchPaired()
+        request()
+        main {
+            val req = transport.sent.first { it.optString("t") == "req" }
+            assertTrue(req.getBoolean("rtc"))
+            assertFalse(req.optBoolean("legacy"))
+        }
+    }
+
+    @Test fun explicitLegacyRequestIsPreserved() {
+        main { AssistLink.prefs.videoLegacy = true }
         launchPaired()
         val id = request()
         main {

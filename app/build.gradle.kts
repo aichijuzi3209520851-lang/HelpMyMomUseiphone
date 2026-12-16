@@ -16,8 +16,8 @@ android {
         applicationId = "com.lcw.assist"
         minSdk = 24
         targetSdk = 37
-        versionCode = 14
-        versionName = "2.0.4"
+        versionCode = 16
+        versionName = "2.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

@@ -57,7 +57,14 @@ data class Perms(
                     .putExtra(Settings.EXTRA_APP_PACKAGE, pkg)
                 else Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, ("package:$pkg").toUri())
                 "a11y" -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                "battery" -> Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                "battery" -> {
+                    val pm = ctx.getSystemService(PowerManager::class.java)
+                    if (Build.VERSION.SDK_INT >= 23 && !pm.isIgnoringBatteryOptimizations(pkg)) {
+                        Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, ("package:$pkg").toUri())
+                    } else {
+                        Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                    }
+                }
                 else -> Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, ("package:$pkg").toUri())
             }
             return base.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

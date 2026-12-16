@@ -97,6 +97,13 @@ object AssistLink {
     private val _decodeMs = MutableStateFlow(0L)
     val decodeMs = _decodeMs.asStateFlow()
     fun recordDecode(ms: Long) { _decodeMs.value = ms }
+    /** 采集端上报的最近一帧尺寸、档位、编码耗时和实际发帧速度。 */
+    private val _captureInfo = MutableStateFlow("")
+    val captureInfo = _captureInfo.asStateFlow()
+    fun reportCapture(text: String) { _captureInfo.value = text }
+    /** 会话结束时先保存一段摘要，排障文本在会话结束后仍能显示有效数据。 */
+    private val _lastSessionSummary = MutableStateFlow("")
+    val lastSessionSummary = _lastSessionSummary.asStateFlow()
     private val _unpairing = MutableStateFlow(false)
     val unpairing = _unpairing.asStateFlow()
     @Volatile private var connGen = 0
@@ -115,6 +122,8 @@ object AssistLink {
     private var frameFeedback = false
     @Volatile private var acknowledged = 0L
     private var lastVideoSend = 0L
+    private val sentAt = java.util.concurrent.atomic.AtomicLongArray(256)
+    @Volatile private var ackRttEma = 0L
     private var lastMeta: Meta? = null
     private var lastPerms: Perms? = null
 
@@ -235,9 +244,20 @@ object AssistLink {
                 AssistLinkService.refresh()
                 if (!_connected.value) continue
                 val now = SystemClock.elapsedRealtime()
-                // 权限快照与 WebRTC 统计都要多次 IPC / native 遍历，降到每 6 秒一次
+                // 权限快照和发送端统计每 6 秒一次，接收端每 2 秒反馈画质
                 val slow = tick % 3 == 0
-                if (slow && _session.value == Session.LIVE) rtc.value?.stats { videoStats.value = it }
+                if ((isController || slow) && _session.value == Session.LIVE) {
+                    rtc.value?.stats(
+                        result = { videoStats.value = it },
+                        metrics = { m ->
+                            m.rttMs?.let { _rtt.value = it.toLong() }
+                            if (isController) {
+                                m.decodeMs?.let { _decodeMs.value = it.toLong() }
+                                m.playback?.let(governor::observeRtc)
+                            }
+                        },
+                    )
+                }
                 if (isController) {
                     if (_session.value == Session.LIVE) {
                         sendEcho()
@@ -479,6 +499,8 @@ object AssistLink {
         }
     @Volatile private var relayOnly = false
     @Volatile private var legacyActive = false
+    @Volatile private var videoChannelLabel = "未开始"
+    val videoChannel: String get() = videoChannelLabel
     @Volatile private var turn: JSONObject? = null
     internal val rtc = MutableStateFlow<RtcSession?>(null)
     val rtcSize = MutableStateFlow<Pair<Int, Int>?>(null)
@@ -513,6 +535,7 @@ object AssistLink {
         if (!supported && !explicitLegacy && (useRtc || prefs.peerKey != null || prefs.relayOnly)) return false
         useRtc = supported
         legacyActive = !supported
+        videoChannelLabel = if (supported) "WebRTC" else "JPEG 兼容"
         relayOnly = prefs.relayOnly || o.optBoolean("relayOnly")
         turn = o.optJSONObject("turn")
         return true
@@ -523,6 +546,9 @@ object AssistLink {
      * 所以不会白加载；预热把 dlopen、EGL 和编解码器枚举挪出主线程。
      */
     private fun warmRtc() { ioScope.launch { RtcEngine.warmUp() } }
+
+    // READY 后后台创建接收器期间，已验签的 offer 和 ICE 可能先到。
+    private val pendingRtc = mutableListOf<JSONObject>()
 
     internal fun prepareRtc(): RtcSession? {
         if (!useRtc) return null
@@ -553,7 +579,7 @@ object AssistLink {
                 }
             },
             failed = { endSession(Proto.R_RECOVERY_TIMEOUT) }
-        ).also { rtc.value = it }
+        ).also { if (isHelpee) rtc.value = it }
     }
 
     private fun say(msg: String) {
@@ -699,7 +725,10 @@ object AssistLink {
             }
             "rtc" -> if (useRtc && same(o) && _session.value == Session.LIVE) {
                 val data = RtcIdentity.verify(o, currentSid, prefs)
-                if (data == null) endSession(Proto.R_INCOMPATIBLE) else rtc.value?.receive(data)
+                if (data == null) endSession(Proto.R_INCOMPATIBLE)
+                else if (isController && rtc.value == null) {
+                    if (pendingRtc.size < 81) pendingRtc.add(data)
+                } else rtc.value?.receive(data)
             }
             Proto.STATE_SYNC -> onState(o)
             Proto.META -> if (isController && same(o)) {
@@ -724,7 +753,14 @@ object AssistLink {
             Proto.PTR -> if (isHelpee && same(o) && !_recovering.value && o.optInt("rev") == _meta.value?.rev) {
                 if (o.has("frameAck")) {
                     val n = o.optLong("frameAck")
-                    if (n > acknowledged && n < frameCounter.get()) acknowledged = n
+                    if (n > acknowledged && n < frameCounter.get()) {
+                        acknowledged = n
+                        val sent = sentAt.get((n and 0xFFL).toInt())
+                        if (sent > 0) {
+                            val sample = (SystemClock.elapsedRealtime() - sent).coerceIn(0L, 10_000L)
+                            ackRttEma = if (ackRttEma == 0L) sample else (ackRttEma * 2 + sample) / 3
+                        }
+                    }
                 } else if (!o.has("action")) {
                     applyInk(InkEvent.Ptr(o.optDouble("x").toFloat(), o.optDouble("y").toFloat(), o.optBoolean("down")))
                 } else if (_session.value == Session.LIVE && CaptureService.active && videoLive &&
@@ -904,6 +940,7 @@ object AssistLink {
         _session.value = Session.REQUESTED
         // 视频通道由帮助方选择；被协助方跟随请求里的 rtc/legacy 标记。
         legacyActive = prefs.videoLegacy
+        videoChannelLabel = if (prefs.videoLegacy) "JPEG 兼容" else "WebRTC"
         if (!prefs.videoLegacy) warmRtc()
         sendS(Proto.obj(Proto.REQ))
         deadlines.request(currentSid)
@@ -995,8 +1032,18 @@ object AssistLink {
                 AssistLinkService.refresh()
                 sendS(Proto.obj(Proto.QUALITY).put("tier", governor.tier.value))
                 // 引擎初始化放在后台线程；失败回调要回到主线程再收尾（会动标注状态和窗口）。
-                if (useRtc) ioScope.launch {
-                    runCatching { prepareRtc() }.onFailure { scope.launch { endSession(Proto.R_ERROR) } }
+                if (useRtc) {
+                    val gen = ++videoGen
+                    scope.launch {
+                        val receiver = withContext(Dispatchers.IO) { runCatching { prepareRtc() }.getOrNull() }
+                        if (gen != videoGen) receiver?.close()
+                        else if (receiver == null) endSession(Proto.R_ERROR)
+                        else {
+                            rtc.value = receiver
+                            pendingRtc.forEach(receiver::receive)
+                            pendingRtc.clear()
+                        }
+                    }
                 } else openVideoReceiver()
             }
         } else if (sid > 0 && sid != currentSid) {
@@ -1044,7 +1091,7 @@ object AssistLink {
         recovered()
         // 整帧直接交给解码方（它用 FRAME_HEADER 偏移取 JPEG），主线程不再多拷一份。
         _frames.value = b
-        if (frameFeedback) sendS(Proto.obj(Proto.PTR).put("frameAck", no))
+        if (frameFeedback) sendS(Proto.obj(Proto.PTR).put("frameAck", no).put("age", age.coerceAtMost(10_000L)))
         if (ts != lastCaptureTs) { lastCaptureTs = ts; _frameAge.value = age; governor.observe(age) }
     }
 
@@ -1214,7 +1261,7 @@ object AssistLink {
         if (reason == Proto.R_LOCKED || reason == Proto.R_SYSTEM) {
             pauseLocal()
             sendS(Proto.obj(Proto.ENDED).put("reason", reason))
-            AssistLinkService.notifyInterrupted()
+            AssistLinkService.notifyInterrupted(reason)
         } else endSession(reason)
     }
 
@@ -1266,13 +1313,21 @@ object AssistLink {
         val now = SystemClock.elapsedRealtime()
         // 对端已支持收帧确认时，限制在途帧。确认丢失时定时探测，旧版无需确认。
         val ack = acknowledged
+        // 网络变慢时缩小在途窗口，减少 TCP 内已排队但已经过时的帧；确认丢失仍按 400ms 探测。
+        val unacked = frameCounter.get() - 1 - ack
+        val window = when {
+            ackRttEma > 1200 -> 1
+            ackRttEma > 500 -> 2
+            else -> 3
+        }
         if (!videoLive || ws.queueSize() > 0L ||
-            (ack > 0 && frameCounter.get() - ack > 3 && now - lastVideoSend < 400)) {
+            (ack > 0 && unacked >= window && now - lastVideoSend < 400)) {
             _droppedFrames.value++
             return false
         }
         lastVideoSend = now
         val no = frameCounter.getAndIncrement()
+        sentAt.set((no and 0xFFL).toInt(), now)
         val ts = capturedAt
         val out = ByteArray(jpeg.size + 12)
         out[0] = (no ushr 24).toByte(); out[1] = (no ushr 16).toByte()
@@ -1288,6 +1343,25 @@ object AssistLink {
 
     private fun endLocal(reason: String) {
         if (_session.value == Session.IDLE && currentSid == 0L) return
+        _lastSessionSummary.value = buildString {
+            append("原因=").append(reason)
+            append("；通道=").append(videoChannelLabel)
+            if (useRtc) {
+                append("；").append(videoStats.value.replace('\n', ' '))
+            } else {
+                append("；发送=").append(_txFrames.value)
+                append("；丢帧=").append(_droppedFrames.value)
+                if (isController) {
+                    append("；收帧=").append(_rxFrames.value)
+                    append("；画面=").append(_frameAge.value).append("ms")
+                    append("；解码=").append(_decodeMs.value).append("ms")
+                    append("；RTT=").append(_rtt.value).append("ms")
+                }
+            }
+            append("；重连=").append(_reconnectCount.value)
+            val cap = _captureInfo.value
+            if (cap.isNotEmpty()) append("；采集=").append(cap)
+        }
         if (currentSid != 0L) {
             endedSids.add(currentSid)
             if (endedSids.size > 100) endedSids.remove(endedSids.first())
@@ -1326,6 +1400,7 @@ object AssistLink {
 
     fun closeVideo() {
         videoGen++
+        pendingRtc.clear()
         rtc.value?.close()
         rtc.value = null
         rtcSize.value = null
@@ -1333,6 +1408,8 @@ object AssistLink {
         videoStats.value = "正在测量…"
         canDrag = false
         acknowledged = 0L
+        ackRttEma = 0L
+        for (i in 0 until sentAt.length()) sentAt.set(i, 0L)
         videoLive = false
         val v = video
         video = null

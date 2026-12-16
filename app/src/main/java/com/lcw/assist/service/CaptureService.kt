@@ -43,12 +43,13 @@ import com.lcw.assist.session.Meta
 import com.lcw.assist.session.RtcSession
 import com.lcw.assist.session.Session
 import com.lcw.assist.session.legacyVideoProfile
+import com.lcw.assist.session.videoProfile
+import com.lcw.assist.session.videoSize
 import com.lcw.assist.ui.InkOverlayView
 import com.lcw.assist.util.AppLog
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.util.zip.CRC32
-import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -57,10 +58,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 /**
- * 被协助端出帧服务：MediaProjection 抓屏 -> JPEG -> 中转；
+ * 被协助端出帧服务：MediaProjection 抓屏 -> WebRTC 纹理或兼容 JPEG；
  * 同时在屏幕上叠加标注层。
  *
- * 像素格式用 RGBA_8888 + Bitmap.compress(JPEG)：
+ * 兼容通道像素格式用 RGBA_8888 + Bitmap.compress(JPEG)：
  * 最初按计划走 ImageReader 的 YUV_420_888 直接压 JPEG，但在 Android 17 模拟器上
  * image.planes 会让进程原生崩溃（ImageReader.nativeCreatePlanes -> NewDirectByteBuffer），
  * 而且这种崩溃捕获不到、也没法在真机上验证，所以统一改成这一条经过实测的路径。
@@ -95,6 +96,10 @@ class CaptureService : Service() {
     private var lastOrientation = 0
     private var lastSend = 0L
     private var lastHash = 0
+    private var drainScheduled = false
+    private var framePending = false
+    @Volatile private var resizeGen = 0
+    private var startedAt = 0L
     private val crc = CRC32()
     private val crcChunk = ByteArray(16 * 1024)
     private val retryLatest = object : Runnable {
@@ -172,10 +177,13 @@ class CaptureService : Service() {
         super.onConfigurationChanged(newConfig)
         if (newConfig.orientation == lastOrientation || stopping) return
         lastOrientation = newConfig.orientation
-        if (Build.VERSION.SDK_INT < 34) {
-            val (w, h) = realSize()
-            worker?.post { if (!stopping && !createDisplay(w, h)) main.post { stopCapture(Proto.R_ROTATED) } }
-        }
+        // API 34+ 正常由 onCapturedContentResize 通知尺寸；部分 ROM 只回调方向变化，这里延后一拍兜底核对。
+        main.postDelayed({
+            if (!stopping) {
+                val (w, h) = realSize()
+                scheduleResize(w, h, "屏幕方向变化")
+            }
+        }, 200)
     }
 
     // ------------------------------------------------------------------ 启动
@@ -221,7 +229,10 @@ class CaptureService : Service() {
         val cb = object : MediaProjection.Callback() {
             override fun onCapturedContentResize(width: Int, height: Int) {
                 if (width <= 0 || height <= 0 || stopping) return
-                worker?.post { if (!stopping && !createDisplay(width, height)) main.post { stopCapture(Proto.R_ROTATED) } }
+                scheduleResize(width, height, "采集内容尺寸变化")
+            }
+            override fun onCapturedContentVisibilityChanged(isAppVisible: Boolean) {
+                AppLog.i("capture", "采集内容可见=$isAppVisible")
             }
             override fun onStop() {
                 val gone = screenGone()
@@ -232,6 +243,7 @@ class CaptureService : Service() {
         callback = cb
         mp.registerCallback(cb, main)
 
+        startedAt = SystemClock.elapsedRealtime()
         thread = HandlerThread("assist-capture").also { it.start() }
         worker = Handler(thread!!.looper)
         try { addOverlay() } catch (e: Exception) { stopCapture(Proto.R_PERMISSION); return }
@@ -260,9 +272,9 @@ class CaptureService : Service() {
             AssistLink.quality.collect { t ->
                 if (t != tier) {
                     tier = t
-                    worker?.post {
-                        if (!createDisplay(sourceWidth, sourceHeight)) main.post { stopCapture(Proto.R_ERROR) }
-                    }
+                    if (rtc != null) {
+                        worker?.post { if (!stopping && curW > 0) rtc?.resize(curW, curH, t) }
+                    } else scheduleResize(sourceWidth, sourceHeight, "画质档位 $t")
                     AppLog.i("capture", "画质档位=$t")
                 }
             }
@@ -298,32 +310,55 @@ class CaptureService : Service() {
         val mp = projection ?: return false
         sourceWidth = dw
         sourceHeight = dh
-        val (w, h) = scaled(dw, dh, longEdgeOf(tier))
-        if (curW == w && curH == h && display != null) return true
-        var pendingReader: ImageReader? = null
-        return try {
-            val oldReader = reader
+        val edge = if (rtc != null) videoProfile("good").longEdge else legacyVideoProfile(tier).longEdge
+        val (w, h) = videoSize(dw, dh, edge)
+        val sameSize = curW == w && curH == h && display != null
+        try {
+            // 档位变了但缩放后尺寸碰巧相同时，也要把新的帧率和码率推给 WebRTC。
             rtc?.resize(w, h, tier)
+        } catch (e: Exception) {
+            AppLog.e("capture", "调整视频编码尺寸失败", e)
+            return false
+        }
+        if (sameSize) return true
+        var pendingReader: ImageReader? = null
+        val oldReader = reader
+        val oldW = curW
+        val oldH = curH
+        return try {
             val r = if (rtc != null) null else ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
             pendingReader = r
             val target = rtc?.surface ?: requireNotNull(r).surface
-            r?.setOnImageAvailableListener({ ir -> onImage(ir) }, worker)
+            r?.setOnImageAvailableListener(imageListener, worker)
             if (display == null) {
-                display = mp.createVirtualDisplay(
+                val created = mp.createVirtualDisplay(
                     "assist", w, h, resources.displayMetrics.densityDpi,
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, target, null, worker,
                 )
+                if (created == null) {
+                    pendingReader?.close()
+                    pendingReader = null
+                    AppLog.e("capture", "创建虚拟显示返回空对象")
+                    return false
+                }
+                display = created
             } else {
-                display?.surface = null
+                // 保留旧 Surface 完成 resize，再换到新尺寸的 Surface，失败时还能恢复旧绑定。
                 display?.resize(w, h, resources.displayMetrics.densityDpi)
                 display?.surface = target
             }
             reader = r
             pendingReader = null
-            oldReader?.setOnImageAvailableListener(null, null)
-            oldReader?.close()
+            runCatching {
+                oldReader?.setOnImageAvailableListener(null, null)
+                oldReader?.close()
+            }
             cachedJpeg = null
             lastHash = 0
+            lastSend = 0L
+            drainScheduled = false
+            framePending = false
+            worker?.removeCallbacks(drainLatest)
             viewport++
             curW = w
             curH = h
@@ -332,8 +367,16 @@ class CaptureService : Service() {
             true
         } catch (e: Exception) {
             pendingReader?.close()
-            AppLog.e("capture", "创建虚拟显示失败", e)
-            releaseDisplay()
+            pendingReader = null
+            AppLog.e("capture", "调整虚拟显示失败，尝试恢复原尺寸", e)
+            // 临时调整失败不结束会话：尽量恢复旧尺寸和旧 Surface，再由上层重试。
+            runCatching {
+                if (display != null && oldW > 0 && oldH > 0) {
+                    display?.resize(oldW, oldH, resources.displayMetrics.densityDpi)
+                    val oldSurface = rtc?.surface ?: oldReader?.surface
+                    if (oldSurface != null) display?.surface = oldSurface
+                }
+            }
             false
         }
     }
@@ -347,17 +390,33 @@ class CaptureService : Service() {
         lastHash = 0
     }
 
-    private val drainLatest = Runnable { reader?.let { onImage(it) } }
+    private val imageListener = ImageReader.OnImageAvailableListener { ir ->
+        if (!stopping && ir === reader) {
+            framePending = true
+            scheduleNextFrame()
+        }
+    }
+
+    private val drainLatest = Runnable {
+        drainScheduled = false
+        if (stopping || !framePending) return@Runnable
+        framePending = false
+        reader?.let { onImage(it) }
+        if (framePending) scheduleNextFrame()
+    }
+
+    /** 只保留一个取帧任务。编码期间积压的回调只标记“有新帧”，不再逐个排队编码。 */
+    private fun scheduleNextFrame() {
+        if (stopping || drainScheduled || !framePending) return
+        val w = worker ?: return
+        val interval = (1000L / fpsOf(tier)).coerceAtLeast(1L)
+        val wait = lastSend + interval - SystemClock.elapsedRealtime()
+        drainScheduled = true
+        if (wait > 0) w.postDelayed(drainLatest, wait) else w.post(drainLatest)
+    }
 
     private fun onImage(ir: ImageReader) {
         if (stopping || ir !== reader) return
-        val wait = lastSend + 1000L / fpsOf(tier) - SystemClock.elapsedRealtime()
-        worker?.removeCallbacks(drainLatest)
-        if (wait > 0) {
-            // 留在 ImageReader 中，到点取最新一帧，避免漏掉滑动结束时的静止画面。
-            worker?.postDelayed(drainLatest, wait)
-            return
-        }
         // 虚拟显示重建时 ImageReader 可能已经被关闭。这里必须兜住异常：
         // 工作线程里的未捕获异常会直接带倒整个进程。
         val image = try {
@@ -402,6 +461,7 @@ class CaptureService : Service() {
             }
             val hash = checksum(pixels)
             if (hash == lastHash && cachedJpeg != null) {
+                lastSend = now
                 skipped++
                 return
             }
@@ -425,6 +485,14 @@ class CaptureService : Service() {
                 skipped++
                 worker?.postDelayed(retryLatest, 80)
             }
+        } catch (e: OutOfMemoryError) {
+            AppLog.e("capture", "出帧内存不足")
+            bitmap?.recycle()
+            bitmap = null
+            compactPixels = null
+            cachedJpeg = null
+            lastHash = 0
+            main.post { if (!stopping) stopCapture(Proto.R_ERROR) }
         } catch (e: Exception) {
             AppLog.e("capture", "出帧失败", e)
         } finally {
@@ -461,6 +529,7 @@ class CaptureService : Service() {
                 rtc?.refresh()
                 main.post { if (!stopping && AssistLink.control.value) AssistLink.sendMeta() }
             }
+            reportCapture()
             val bytes = cachedJpeg
             val now = SystemClock.elapsedRealtime()
             if (bytes != null && videoOpen && now - lastSend >= 2000) {
@@ -475,7 +544,38 @@ class CaptureService : Service() {
 
     private fun qualityOf(t: String) = legacyVideoProfile(t).jpegQuality
 
-    private fun longEdgeOf(t: String) = legacyVideoProfile(t).longEdge
+    /** 把最近编码耗时和实际发帧速度送到排障文本，避免只能在结束日志里看到。 */
+    private fun reportCapture() {
+        if (rtc != null) {
+            AssistLink.reportCapture("${curW}x${curH}；档位 $tier；WebRTC 由引擎统计帧率与编码耗时")
+            return
+        }
+        val now = SystemClock.elapsedRealtime()
+        val secs = if (startedAt > 0 && now > startedAt) (now - startedAt) / 1000.0 else 0.0
+        val fps = if (secs > 0) sent / secs else 0.0
+        val avg = if (encN > 0) encMs / encN else 0L
+        val fpsText = ((fps * 10).roundToInt() / 10.0).toString()
+        AssistLink.reportCapture("${curW}x${curH}；档位 $tier；已发 $sent；跳过 $skipped；编码均值 ${avg}ms；平均 $fpsText 帧/秒")
+    }
+
+    /** 尺寸变化统一走重试流程；临时 resize 失败不直接结束整轮协助。 */
+    private fun scheduleResize(width: Int, height: Int, reason: String) {
+        if (width <= 0 || height <= 0 || stopping) return
+        val gen = ++resizeGen
+        worker?.post { applyResize(width, height, reason, gen, 0) }
+    }
+
+    private fun applyResize(width: Int, height: Int, reason: String, gen: Int, attempt: Int) {
+        if (stopping || gen != resizeGen) return
+        if (createDisplay(width, height)) return
+        if (attempt < RESIZE_ATTEMPTS) {
+            AppLog.i("capture", "尺寸调整失败 ${width}x${height}（$reason），重试 ${attempt + 1}/$RESIZE_ATTEMPTS")
+            worker?.postDelayed({ applyResize(width, height, reason, gen, attempt + 1) }, 200L * (attempt + 1))
+        } else {
+            AppLog.e("capture", "尺寸调整持续失败 ${width}x${height}（$reason），暂停本轮采集")
+            main.post { if (!stopping) stopCapture(Proto.R_SYSTEM) }
+        }
+    }
 
     private fun realSize(): Pair<Int, Int> {
         val wm = getSystemService(WindowManager::class.java)
@@ -488,13 +588,6 @@ class CaptureService : Service() {
             wm.defaultDisplay.getRealMetrics(dm)
             dm.widthPixels to dm.heightPixels
         }
-    }
-
-    private fun scaled(dw: Int, dh: Int, longEdge: Int): Pair<Int, Int> {
-        val k = longEdge.toFloat() / max(dw, dh)
-        val w = ((dw * k).roundToInt() / 2) * 2
-        val h = ((dh * k).roundToInt() / 2) * 2
-        return max(w, 2) to max(h, 2)
     }
 
     // ------------------------------------------------------------------ 标注层
@@ -565,6 +658,7 @@ class CaptureService : Service() {
     private fun stopCapture(reason: String) {
         if (stopping) return
         stopping = true
+        reportCapture()
         AppLog.i(
             "capture",
             "停止：$reason 已发=$sent 跳过=$skipped 编码平均=${if (encN > 0) encMs / encN else 0}ms",
@@ -575,6 +669,7 @@ class CaptureService : Service() {
         removeOverlay()
         val captureWorker = worker
         captureWorker?.removeCallbacks(heartbeat)
+        captureWorker?.removeCallbacks(drainLatest)
         captureWorker?.post { releaseDisplay(); bitmap?.recycle(); bitmap = null; cachedJpeg = null; compactPixels = null }
         callback?.let { runCatching { projection?.unregisterCallback(it) } }
         callback = null
@@ -594,6 +689,7 @@ class CaptureService : Service() {
         val active: Boolean get() = instance.get()?.let { it.projection != null && !it.stopping } == true
         fun stopNow(reason: String) { instance.get()?.stopCapture(reason) }
 
+        private const val RESIZE_ATTEMPTS = 3
         const val ACT_STOP = "com.lcw.assist.action.STOP_CAPTURE"
         private const val EXTRA_CODE = "code"
         private const val EXTRA_DATA = "data"
