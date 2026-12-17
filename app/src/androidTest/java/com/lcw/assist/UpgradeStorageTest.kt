@@ -60,11 +60,13 @@ class UpgradeStorageTest {
 
     @Test fun seedOnlineUpdateFixture() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("online-upgrade") == "seed")
-        assertEquals(7L, PackageInfoCompat.getLongVersionCode(context.packageManager.getPackageInfo(context.packageName, 0)))
+        val fromCode = InstrumentationRegistry.getArguments().getString("from-code")?.toLong() ?: 7L
+        assertEquals(fromCode, PackageInfoCompat.getLongVersionCode(context.packageManager.getPackageInfo(context.packageName, 0)))
         assertTrue(context.getSharedPreferences("assist", Context.MODE_PRIVATE).edit().clear()
             .putString("host", "127.0.0.1").putString("role", "controller")
             .putString("token", "online-upgrade-test-token").putString("self_id", "update-self")
             .putString("peer_id", "update-peer").putString("peer_name", "Update Test Phone")
+            .putBoolean("video_legacy", true).putBoolean("relay_only", true)
             .putBoolean("onboarded", true).commit())
     }
 
@@ -77,6 +79,7 @@ class UpgradeStorageTest {
         assertEquals("online-upgrade-test-token", prefs.token)
         assertEquals("update-self", prefs.selfId); assertEquals("update-peer", prefs.peerId)
         assertEquals("Update Test Phone", prefs.peerName); assertEquals("controller", prefs.role)
+        assertTrue(prefs.videoLegacy); assertTrue(prefs.relayOnly); assertFalse(prefs.largeMode.value)
         assertTrue(prefs.onboarded); assertFalse(CaptureService.active)
     }
 }

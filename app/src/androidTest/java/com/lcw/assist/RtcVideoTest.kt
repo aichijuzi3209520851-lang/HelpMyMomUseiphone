@@ -202,14 +202,34 @@ class RtcProjectionTest {
             compose.waitUntil(15000) { AssistLink.peerOnline.value && connections.isNotEmpty() }
             connections.peek()!!.send(Proto.obj("req").put("sid",sid).put("rtc",true).toString())
             compose.waitUntil(10000) { AssistLink.session.value == Session.REQUESTED }
-            compose.onNodeWithText("仅共享屏幕（看屏与标注）").performClick()
+            compose.onNodeWithText("仅共享屏幕", substring = true).performClick()
             compose.waitUntil(120000) { AssistLink.session.value == Session.LIVE }
             compose.waitUntil(22000) { size.get() > 0 && meta.get() != null }
             assertTrue(meta.get().getString("grant").isEmpty())
             assertNotNull(prefs.peerKey)
+            // 常驻两笔，排除自动淡出。通过真实数据通道逐次撤销，第一笔应保留到第二次撤销。
+            inst.runOnMainSync {
+                receiver!!.send(Proto.obj(Proto.INK_PERSIST).put("sid", sid).put("on", true))
+                for (id in 1..2) {
+                    val y = 0.2 * id
+                    receiver!!.send(Proto.obj(Proto.INK).put("sid", sid).put("rev", meta.get().getInt("rev"))
+                        .put("id", id).put("seq", 0).put("tool", "pen").put("color", "red").put("final", true)
+                        .put("pts", org.json.JSONArray(listOf(0.1, y, 0.6, y))))
+                }
+            }
+            compose.waitUntil(6000) { AssistLink.annotations.value.run { persist && strokes.size == 2 } }
+            for (id in 2 downTo 1) {
+                inst.runOnMainSync { receiver!!.send(Proto.obj(Proto.INK_UNDO).put("sid", sid).put("id", id)) }
+                compose.waitUntil(6000) { AssistLink.annotations.value.strokes.size == id - 1 }
+                if (id == 2) assertEquals(1L, AssistLink.annotations.value.strokes.single().id)
+            }
+            // 真投屏不会放大源画面。不同档位同分辨率时，仍需确认发送端收到切档指令。
+            val source = meta.get().let { maxOf(it.getInt("dw"), it.getInt("dh")) }
+            assertTrue(source > 0)
             for ((tier, edge) in listOf("bad" to 768, "mid" to 1280, "good" to 1920)) {
                 inst.runOnMainSync { receiver!!.send(Proto.obj("quality").put("sid", sid).put("tier",tier)) }
-                compose.waitUntil(12000) { size.get() == edge }
+                val expected = minOf(source, edge) / 2 * 2
+                compose.waitUntil(12000) { AssistLink.quality.value == tier && size.get() == expected }
             }
             assertFalse(leaked.get())
             assertEquals(Session.LIVE, AssistLink.session.value)

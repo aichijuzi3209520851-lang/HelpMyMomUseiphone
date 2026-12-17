@@ -3,6 +3,13 @@ package com.lcw.assist
 import android.content.Context
 import android.content.Intent
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertWidthIsAtLeast
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
@@ -48,7 +55,7 @@ class AssistanceFlowTest {
     private val context get() = instrumentation.targetContext
     private var scenario: ActivityScenario<MainActivity>? = null
     private lateinit var transport: FakeRelay
-    private var now = 100L
+    private var now = android.os.SystemClock.elapsedRealtime()
     private fun main(block: () -> Unit) = instrumentation.runOnMainSync(block)
 
     @Before fun prepare() {
@@ -63,16 +70,16 @@ class AssistanceFlowTest {
         main { AssistLink.endSession(); AssistLinkService.stop(context) }
         scenario?.close()
     }
-    private fun launchPaired(role: String = "controller") {
+    private fun launchPaired(role: String = "controller", name: String = "Test Phone", peer: String = "peer") {
         main {
             AssistLink.prefs.onboarded = true
-            AssistLink.prefs.savePairing("isolated-test-token", "self", "peer", "Test Phone", role)
+            AssistLink.prefs.savePairing("isolated-test-token", "self", peer, name, role)
             AssistLink.useTransport(transport) { now }
         }
         scenario = ActivityScenario.launch(MainActivity::class.java)
         main {
             transport.receive(JSONObject().put("t", "welcome").put("self", JSONObject().put("role", role))
-                .put("peer", JSONObject().put("name", "Test Phone").put("online", true).put("protocol", 2)))
+                .put("peer", JSONObject().put("name", name).put("online", true).put("protocol", 2)))
             if (role == "controller") transport.receive(JSONObject().put("t", "perms").put("overlay",true).put("notif",true).put("service",true).put("receive",true))
         }
     }
@@ -147,12 +154,87 @@ class AssistanceFlowTest {
         }
     }
 
+    @Test fun largeModeSurvivesRecreationAndDoesNotResetPairingInput() {
+        scenario = ActivityScenario.launch(MainActivity::class.java)
+        captureUi("welcome")
+        compose.onNodeWithText("大字").assertHasClickAction().performClick()
+        compose.onNodeWithText("标准").assertHeightIsAtLeast(56.dp)
+        assertTrue(Prefs(context).largeMode.value)
+        captureUi("welcome-large")
+        scenario!!.recreate()
+        compose.onNodeWithText("标准").assertIsDisplayed()
+        compose.onNodeWithText("开始设置").performScrollTo().assertHeightIsAtLeast(68.dp).performClick()
+        compose.onNodeWithContentDescription("设置").assertWidthIsAtLeast(56.dp)
+        captureUi("roles-large")
+        compose.onNodeWithText("帮助家人").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("配对码输入框").performScrollTo().assertIsDisplayed()
+        captureUi("claim-large")
+        compose.onNodeWithContentDescription("配对码输入框").performTextInput("123")
+        compose.onNodeWithText("标准").performClick()
+        compose.onNodeWithContentDescription("配对码输入框").performTextInput("456")
+        compose.waitUntil(6000) { transport.claims == 1 }
+        assertFalse(Prefs(context).largeMode.value)
+    }
+
+    @Test fun bothModesKeepTheSameFamilyAndRequestActions() {
+        launchPaired(name = "妈妈的手机", peer = "demo6721")
+        captureUi("home")
+        compose.onNodeWithText("大字").performClick()
+        compose.onNodeWithText("妈妈的手机").assertExists()
+        captureUi("home-large")
+        compose.onNodeWithText("开始帮助").performScrollTo().assertHeightIsAtLeast(68.dp).performClick()
+        compose.waitUntil(6000) { AssistLink.session.value == Session.REQUESTED }
+        compose.onNodeWithText("取消请求").performScrollTo().assertIsDisplayed()
+        captureUi("wait-large")
+        compose.onNodeWithText("标准").performClick()
+        main { assertEquals(Session.REQUESTED, AssistLink.session.value) }
+        compose.onNodeWithText("取消请求").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("设置").performClick()
+        compose.onNodeWithText("标准模式").assertIsSelected()
+        captureUi("settings")
+        compose.onNodeWithText("大字模式").performScrollTo().performClick()
+        compose.onNodeWithText("大字模式").assertIsSelected()
+        captureUi("settings-large")
+        scenario!!.recreate()
+        compose.onNodeWithText("大字模式").assertIsSelected()
+        compose.onNodeWithContentDescription("返回").performClick()
+        compose.onNodeWithText("我的家人（1）").performScrollTo().performClick()
+        compose.onNodeWithText("解除配对").assertHasClickAction()
+        captureUi("family-large")
+        compose.onNodeWithText("完成").performClick()
+        assertTrue(Prefs(context).paired)
+        main { AssistLink.prefs.clearAll() }
+        assertFalse(Prefs(context).largeMode.value)
+        assertFalse(AssistLink.prefs.largeMode.value)
+    }
+
+    @Test fun largeModeIncomingRequestCanBeDeclinedWithoutSharing() {
+        main { AssistLink.prefs.setLargeMode(true) }
+        launchPaired("helpee", "小雨", "demo2316")
+        compose.waitUntil(6000) { AssistLinkService.running }
+        compose.waitUntil(6000) { compose.onAllNodesWithText("重新启动接收").fetchSemanticsNodes().isEmpty() }
+        captureUi("receiver-large")
+        compose.onNodeWithText("接收协助").performScrollTo().assertHasClickAction()
+        receive("req", 775)
+        compose.onNodeWithText("仅共享屏幕", substring = true).assertHasClickAction()
+        compose.onNodeWithText("看屏与标注", substring = true).assertExists()
+        compose.onNodeWithText("2316", substring = true).assertIsDisplayed()
+        captureUi("incoming-large")
+        compose.onNodeWithText("暂不接受").assertIsDisplayed().assertHeightIsAtLeast(68.dp).performClick()
+        main {
+            assertEquals(Session.IDLE, AssistLink.session.value)
+            assertFalse(AssistLink.control.value)
+            assertTrue(transport.sent.none { it.optString("t") == "accept" })
+        }
+    }
+
     @Test fun guideAndPairInputAreAccessible() {
         scenario = ActivityScenario.launch(MainActivity::class.java)
         compose.onNodeWithText("开始设置").performScrollTo().performClick()
         compose.onNodeWithText("帮助家人").performScrollTo().assertIsDisplayed()
         captureUi("compact-after-role")
         compose.onNodeWithText("帮助家人").performClick()
+        captureUi("claim")
         compose.onNode(androidx.compose.ui.test.hasContentDescription("配对码输入框")).performTextInput("123456")
         compose.waitUntil(3000) { transport.claims == 1 }
     }
@@ -306,7 +388,34 @@ class AssistanceFlowTest {
         compose.waitUntil(6000) { AssistLink.session.value == Session.REQUESTED }
         main { assertNotEquals(old,AssistLink.sid); assertTrue(AssistLinkService.running) }
     }
+    @Test fun largeModeKeepsNavigationAndEndConfirmationReachable() {
+        main { AssistLink.prefs.setLargeMode(true) }
+        launchPaired(); request(); receive("accept"); receive("ready")
+        main {
+            transport.receive(JSONObject().put("t","meta").put("sid",AssistLink.sid)
+                .put("w",100).put("h",200).put("dw",100).put("dh",200).put("rev",1).put("grant","test-grant"))
+        }
+        compose.waitUntil(6000) { compose.onAllNodesWithContentDescription("切到标注").fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty() }
+        compose.onNodeWithContentDescription("返回上一级").assertIsDisplayed().assertHeightIsAtLeast(56.dp)
+        compose.onNodeWithContentDescription("返回桌面").assertIsDisplayed()
+        compose.onNodeWithContentDescription("画质与工具").assertIsDisplayed()
+        captureUi("operate-large")
+        compose.onNodeWithContentDescription("切到标注").performClick()
+        compose.onNodeWithContentDescription("更多工具").assertIsDisplayed()
+        compose.onNodeWithContentDescription("结束协助").assertIsDisplayed().performClick()
+        compose.onNodeWithText("取消").assertIsDisplayed()
+        captureUi("end-large")
+        compose.onNodeWithText("取消").performClick()
+        main { assertEquals(Session.LIVE, AssistLink.session.value) }
+        compose.onNodeWithContentDescription("结束协助").performClick()
+        compose.onNodeWithText("结束协助").assertIsDisplayed().performClick()
+        main { assertEquals(Session.IDLE, AssistLink.session.value) }
+    }
+
     @Test fun liveSheetBlocksInkAndBackKeepsAssistance() {
+        if (InstrumentationRegistry.getArguments().getString("largeTools") == "true") {
+            main { AssistLink.prefs.setLargeMode(true) }
+        }
         launchPaired(); request(); receive("accept"); receive("ready")
         val bitmap = android.graphics.Bitmap.createBitmap(100, 200, android.graphics.Bitmap.Config.ARGB_8888)
         bitmap.eraseColor(android.graphics.Color.rgb(243, 232, 215))
@@ -317,11 +426,25 @@ class AssistanceFlowTest {
                 .put("dw",100).put("dh",200).put("rev",1).put("frameFloor",1))
             transport.videoBytes(java.nio.ByteBuffer.allocate(12 + jpeg.size).putInt(1).putLong(System.currentTimeMillis()).put(jpeg).array())
         }
-        compose.waitUntil(6000) { compose.onAllNodesWithContentDescription("对方屏幕").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(6000) { compose.onAllNodesWithContentDescription("对方屏幕").fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty() }
+        val undo = compose.onNodeWithContentDescription("撤销")
+        undo.assertIsDisplayed().assertIsNotEnabled()
         captureUi("compact-live")
+        main { AssistLink.sendPersist(true) }
         compose.onNodeWithContentDescription("对方屏幕").performTouchInput { swipe(centerLeft, centerRight, 200) }
         var inkBefore = 0
         main { inkBefore = transport.sent.count { it.optString("t") == "ink" }; assertTrue(inkBefore > 0) }
+        val strokeId = AssistLink.annotations.value.strokes.single().id
+        undo.assertIsEnabled()
+        captureUi("undo-ready")
+        undo.performClick()
+        undo.assertIsNotEnabled()
+        main {
+            assertTrue(AssistLink.annotations.value.strokes.isEmpty())
+            assertEquals(strokeId, transport.sent.single { it.optString("t") == "ink_undo" }.getLong("id"))
+            AssistLink.sendPersist(false)
+        }
+        captureUi("undo-complete")
         compose.onNodeWithContentDescription("更多工具").performClick()
         compose.onNodeWithText("协助工具").assertIsDisplayed()
         captureUi("compact-tools")
@@ -364,7 +487,7 @@ class AssistanceFlowTest {
         compose.waitForIdle()
         // 系统截图需等待 Surface 合成，避免记录到上一页的过渡帧；不参与业务超时测试。
         instrumentation.waitForIdleSync()
-        Thread.sleep(400)
+        Thread.sleep(800)
         instrumentation.uiAutomation.takeScreenshot()?.let { bmp ->
             java.io.File(context.getExternalFilesDir(null), "$name.png").outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it) }
             bmp.recycle()
@@ -376,6 +499,7 @@ class AssistanceFlowTest {
         launchPaired("helpee")
         compose.waitUntil(120000) { AssistLinkService.running && AssistAccessibilityService.current != null && scenario?.state == Lifecycle.State.RESUMED }
         receive("req", 812)
+        compose.waitUntil(6000) { compose.onAllNodesWithText("共享并允许本次代操作").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("共享并允许本次代操作").performScrollTo().performClick()
         compose.waitUntil(120000) { AssistLink.session.value == Session.LIVE && transport.videoFrames > 0 }
         fun foreground(): String? {
@@ -406,10 +530,23 @@ class AssistanceFlowTest {
         main { assertTrue(android.provider.Settings.canDrawOverlays(context)) }
         compose.waitUntil(6000) { AssistLinkService.running }
         receive("req",17)
-        compose.onNodeWithText("仅共享屏幕（看屏与标注）").performClick()
+        compose.onNodeWithText("仅共享屏幕", substring = true).performScrollTo().performClick()
         // 系统授权由系统界面完成；测试从不使用 appops 或伪造授权结果。
         compose.waitUntil(120_000) { AssistLink.session.value == Session.LIVE }
         compose.waitUntil(10000) { transport.videoFrames > 0 }
+        fun checkEndSpacing() {
+            val receive = compose.onNodeWithText("接收协助").performScrollTo().fetchSemanticsNode()
+            val inset = CaptureService.endButtonInsetPx.value
+            assertTrue(inset > 0)
+            assertTrue("接收开关不能被悬浮按钮遮挡", receive.boundsInWindow.right + inset < AssistLink.meta.value!!.dw)
+        }
+        compose.waitUntil(6000) { CaptureService.endButtonInsetPx.value > 0 }
+        checkEndSpacing()
+        val standardInset = CaptureService.endButtonInsetPx.value
+        main { AssistLink.prefs.setLargeMode(true) }
+        compose.waitUntil(6000) { CaptureService.endButtonInsetPx.value > standardInset }
+        checkEndSpacing()
+        captureUi("share-large")
         for ((tier, edge) in listOf("bad" to 640, "mid" to 880, "good" to 1180)) {
             val before = transport.videoFrames
             main { transport.receive(JSONObject().put("t","quality").put("sid",17).put("tier",tier)) }
@@ -428,7 +565,27 @@ class AssistanceFlowTest {
                 .put("pts",org.json.JSONArray(listOf(0.1,0.1,0.8,0.8))))
             assertEquals(1,AssistLink.annotations.value.strokes.size)
         }
-        main { AssistLink.endSession(); assertFalse(CaptureService.active); assertTrue(AssistLink.annotations.value.strokes.isEmpty()) }
+        if (InstrumentationRegistry.getArguments().getString("endGesture") == "true") {
+            // 专用模拟器里通过系统输入操作真实浮钮，先移动，再点按同一按钮。
+            val meta = AssistLink.meta.value!!
+            val x = meta.dw - CaptureService.endButtonInsetPx.value / 2
+            val y = meta.dh / 2
+            val target = meta.dh * 2 / 3
+            fun input(command: String) {
+                val output = instrumentation.uiAutomation.executeShellCommand("input $command")
+                android.os.ParcelFileDescriptor.AutoCloseInputStream(output).use { it.readBytes() }
+            }
+            input("swipe $x $y $x $target 540")
+            assertTrue(CaptureService.active)
+            captureUi("share-moved")
+            input("tap $x $target")
+            compose.waitUntil(6000) { AssistLink.session.value == Session.IDLE && !CaptureService.active }
+        } else main { AssistLink.endSession() }
+        main {
+            assertFalse(CaptureService.active)
+            assertEquals(0, CaptureService.endButtonInsetPx.value)
+            assertTrue(AssistLink.annotations.value.strokes.isEmpty())
+        }
     }
     @Test fun roleAndServerCannotChangeWhilePaired() {
         launchPaired()

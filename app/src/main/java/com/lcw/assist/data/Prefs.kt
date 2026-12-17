@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.core.content.edit
 import com.lcw.assist.App
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -17,6 +19,15 @@ class Prefs(context: Context) {
         if (host == Config.DEFAULT_HOST && sp.getInt("port", Config.DEFAULT_PORT) != Config.DEFAULT_PORT) {
             sp.edit { putInt("port", Config.DEFAULT_PORT) }
         }
+    }
+
+    // 显示偏好属于这台设备。切换家人或角色时保持不变。
+    private val largeText = MutableStateFlow(sp.getBoolean("large_mode", false))
+    val largeMode = largeText.asStateFlow()
+
+    fun setLargeMode(enabled: Boolean) {
+        sp.edit { putBoolean("large_mode", enabled) }
+        largeText.value = enabled
     }
 
     var peerKey: String?
@@ -154,5 +165,6 @@ class Prefs(context: Context) {
 
     fun clearAll() {
         sp.edit { clear() }
+        largeText.value = false
     }
 }

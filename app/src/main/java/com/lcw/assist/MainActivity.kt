@@ -10,24 +10,18 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
-import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -42,16 +36,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -61,6 +52,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,23 +61,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.tooling.preview.Preview
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -96,6 +85,7 @@ import com.lcw.assist.data.Prefs
 import com.lcw.assist.net.Proto
 import com.lcw.assist.service.AssistAccessibilityService
 import com.lcw.assist.service.AssistLinkService
+import com.lcw.assist.service.CaptureService
 import com.lcw.assist.session.AssistLink
 import com.lcw.assist.session.ConnectionState
 import com.lcw.assist.session.Perms
@@ -105,18 +95,18 @@ import com.lcw.assist.session.WaitPhase
 import com.lcw.assist.ui.ActionButton
 import com.lcw.assist.ui.AnimatedDots
 import com.lcw.assist.ui.AppUpdatePrompt
+import com.lcw.assist.ui.AssistBar
+import com.lcw.assist.ui.AssistCard
 import com.lcw.assist.ui.AssistDialog
 import com.lcw.assist.ui.AssistTheme
 import com.lcw.assist.ui.ContextHelp
 import com.lcw.assist.ui.CopyDoneButton
-import com.lcw.assist.ui.FestiveLantern
-import com.lcw.assist.ui.FuDiamond
-import com.lcw.assist.ui.GlyphButton
+import com.lcw.assist.ui.LocalLargeMode
 import com.lcw.assist.ui.NoticeBar
 import com.lcw.assist.ui.OnboardingScreen
-import com.lcw.assist.ui.PaperRosette
 import com.lcw.assist.ui.PeerHeader
 import com.lcw.assist.ui.ReceiveControl
+import com.lcw.assist.ui.RoleScreen
 import com.lcw.assist.ui.SettingsScreen
 import com.lcw.assist.ui.SetupSteps
 import com.lcw.assist.ui.SpringFeedback
@@ -124,6 +114,8 @@ import com.lcw.assist.ui.StatusCard
 import com.lcw.assist.ui.Tone
 import com.lcw.assist.ui.Ui
 import com.lcw.assist.ui.assistanceStatus
+import com.lcw.assist.ui.glass
+import com.lcw.assist.ui.touchSize
 import com.lcw.assist.update.AppUpdates
 import com.lcw.assist.util.AppLog
 import kotlinx.coroutines.delay
@@ -135,8 +127,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            statusBarStyle = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.DKGRAY),
+            navigationBarStyle = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.DKGRAY),
         )
         // 返回键：已选角色时退回角色选择；被协助端在协助中按返回则提示
         onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
@@ -178,6 +170,7 @@ fun Root() {
     var onboarded by remember { mutableStateOf(AssistLink.prefs.onboarded) }
     var role by remember { mutableStateOf(AssistLink.prefs.role) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
+    var updateFirst by rememberSaveable { mutableStateOf(false) }
     var setupActive by rememberSaveable { mutableStateOf(!AssistLink.prefs.paired) }
     val paired by AssistLink.paired.collectAsState()
     val profileRevision by AssistLink.profileRevision.collectAsState()
@@ -185,7 +178,7 @@ fun Root() {
     val session by AssistLink.session.collectAsState()
     val peerName by AssistLink.peerName.collectAsState()
 
-    AppUpdatePrompt(enabled = onboarded && !showSettings && (paired || role == null)) { showSettings = true }
+    AppUpdatePrompt(enabled = onboarded && !showSettings && (paired || role == null)) { updateFirst = true; showSettings = true }
 
     // 配对完成后立刻拉起常驻前台服务：之后对方随时能发起协助，不依赖本页面开着
     LaunchedEffect(role, paired) {
@@ -202,8 +195,10 @@ fun Root() {
         if (AssistLink.isHelpee && session == Session.REQUESTED) showSettings = false
     }
     if (!onboarded && AssistLink.isHelpee && session == Session.REQUESTED) {
-        AlertDialog(onDismissRequest = {}, title = { Text("$peerName 想帮你看屏幕") },
-            text = { Text("${AssistLink.sharingNotice}同意后还需要完成系统屏幕共享授权。", fontSize = 18.sp) },
+        AlertDialog(onDismissRequest = {}, shape = Ui.CardShape, containerColor = Ui.Card,
+            title = { Text("收到协助请求") },
+            text = { Text("$peerName 想帮你看屏幕。${AssistLink.sharingNotice}同意后还需要完成系统屏幕共享授权。",
+                modifier = Modifier.verticalScroll(rememberScrollState()), fontSize = 18.sp) },
             confirmButton = { TextButton(onClick = {
                 ctx.startActivity(Intent(ctx, CaptureActivity::class.java).setAction(CaptureActivity.ACTION_ACCEPT).putExtra("sid", AssistLink.sid))
             }) { Text("同意共享屏幕", fontSize = 20.sp) } },
@@ -222,6 +217,7 @@ fun Root() {
     androidx.activity.compose.BackHandler(showSettings) { showSettings = false }
     if (showSettings) {
         SettingsScreen(
+            updateFirst = updateFirst,
             onBack = { showSettings = false },
             onReplayGuide = {
                 showSettings = false
@@ -236,22 +232,29 @@ fun Root() {
     LaunchedEffect(session, paired) { if (session != Session.IDLE || !paired) adding = false }
     androidx.activity.compose.BackHandler(adding) { adding = false }
     val canGoBack = role != null
+    val shortLandscape = with(LocalWindowInfo.current.containerDpSize) { width >= 520.dp && height < 450.dp }
     Box(
         Modifier
             .fillMaxSize()
             .systemBarsPadding()
     ) {
-        Column(Modifier.fillMaxSize()) {
+        Column(Modifier.align(Alignment.TopCenter).widthIn(max = if (canGoBack) 620.dp else 1040.dp).fillMaxSize()) {
             if (canGoBack) {
-                TopBar(
-                    title = if (role == "controller") "帮助家人" else "请家人帮忙",
+                AssistBar(
+                    title = when {
+                        role == "controller" -> "帮助家人"
+                        session != Session.REQUESTED -> "请家人帮忙"
+                        shortLandscape -> "尾号 ${AssistLink.prefs.peerId?.takeLast(4)}"
+                        LocalDensity.current.fontScale > 1.55f -> "请求"
+                        else -> "协助请求"
+                    },
                     onBack = {
                         if (adding) adding = false else if (!paired) { AssistLink.prefs.role = null; role = null } else (ctx as? android.app.Activity)?.finish()
                     },
-                    onSettings = { adding = false; showSettings = true },
+                    onSettings = { adding = false; updateFirst = false; showSettings = true },
                 )
             }
-            if (paired && !adding && session == Session.IDLE) FamilyBar(profileRevision) { adding = true }
+            val family: @Composable () -> Unit = { FamilyBar(profileRevision) { adding = true } }
             Box(Modifier.weight(1f)) {
                 when {
                     adding && session == Session.IDLE -> if (AssistLink.isController) ClaimScreen { adding = false } else PairScreen { adding = false }
@@ -260,14 +263,24 @@ fun Root() {
                             setupActive = true
                             AssistLink.prefs.role = r
                             role = r
-
                         },
-                        onSettings = { adding = false; showSettings = true },
+                        onSettings = { adding = false; updateFirst = false; showSettings = true },
                     )
                     !paired -> if (AssistLink.isController) ClaimScreen()
                     else PairScreen()
-                    AssistLink.isController -> ControllerHome(setup = setupActive, onSetupDone = { setupActive = false })
-                    else -> HelpeeHome(setup = setupActive, onSetupDone = { setupActive = false })
+                    AssistLink.isController -> ControllerHome(setup = setupActive, onSetupDone = { setupActive = false }, family = family)
+                    else -> HelpeeHome(shortLandscape, setup = setupActive, onSetupDone = { setupActive = false }, family = family)
+                }
+            }
+            // 长说明和超大系统字号都不能把拒绝、停止操作卷出屏幕。
+            if (paired && AssistLink.isHelpee && session != Session.IDLE) {
+                val incoming = session == Session.REQUESTED
+                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (incoming && shortLandscape) ShareOnlyButton(Modifier.weight(2.2f))
+                    ActionButton(if (incoming) "暂不接受" else "结束协助",
+                        { if (incoming) AssistLink.decline() else AssistLink.endSession() },
+                        Modifier.weight(1f), danger = true, outlined = incoming)
                 }
             }
         }
@@ -275,158 +288,6 @@ fun Root() {
 }
 
 // ---------------------------------------------------------------------- 公共小件
-
-/** 顶部返回栏。 */
-@Composable
-private fun TopBar(title: String, onBack: () -> Unit, onSettings: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            Modifier
-                .size(48.dp)
-                .clip(CircleShape)
-                .clickable(onClick = onBack)
-                .semantics { contentDescription = "返回" },
-            contentAlignment = Alignment.Center,
-        ) {
-            com.lcw.assist.ui.ToolIcon(
-                com.lcw.assist.ui.ToolKind.Back,
-                Ui.TextPrimary,
-                Modifier.size(22.dp),
-            )
-        }
-        Spacer(Modifier.width(6.dp))
-        Text(
-            title,
-            fontSize = 18.sp,
-            fontWeight = FontWeight.Bold,
-            color = Ui.TextPrimary,
-            modifier = Modifier.weight(1f),
-        )
-        GlyphButton(com.lcw.assist.ui.Glyph.Settings, "设置", onSettings)
-    }
-}
-
-/** 应用标志：珊瑚底 + 白圈 + 笔。 */
-@Composable
-private fun AppMark(mark: Dp = 96.dp) {
-    // 和启动图标同一套视觉：珊瑚渐变圆 + 白色握手
-    Box(
-        Modifier
-            .size(mark)
-            .clip(CircleShape)
-            .background(
-                Brush.radialGradient(
-                    listOf(Color(0xFFF7805A), Ui.Primary, Color(0xFFC13D1C)),
-                    center = Offset(0.30f * 96f, 0.24f * 96f),
-                    radius = 120f,
-                )
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        Image(
-            painter = painterResource(R.drawable.ic_launcher_foreground),
-            contentDescription = null,
-            modifier = Modifier.size(mark).padding(4.dp),
-        )
-    }
-}
-
-@Composable
-private fun StepBubble(no: String, text: String) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(
-            Modifier.size(24.dp).clip(CircleShape).background(Ui.Primary),
-            contentAlignment = Alignment.Center,
-        ) { Text(no, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold) }
-        Spacer(Modifier.width(10.dp))
-        Text(text, fontSize = 15.sp, color = Ui.TextPrimary)
-    }
-}
-
-// ---------------------------------------------------------------------- 选角色
-
-@Composable
-private fun RoleScreen(onPick: (String) -> Unit, onSettings: () -> Unit) {
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
-    ) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            GlyphButton(com.lcw.assist.ui.Glyph.Settings, "设置", onSettings)
-        }
-        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(Modifier.size(88.dp), contentAlignment = Alignment.Center) {
-                PaperRosette(88.dp)
-                AppMark(56.dp)
-            }
-            Spacer(Modifier.height(12.dp))
-            Text("远程协助", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Ui.TextPrimary)
-        }
-        Spacer(Modifier.height(28.dp))
-
-        RoleCard(
-            title = "帮助家人",
-            sub = "看屏指点",
-            primary = true,
-            onClick = { onPick("controller") },
-        ) {
-            Canvas(Modifier.size(24.dp)) {
-                val d = this.size
-                drawLine(Color.White, Offset(d.width * 0.80f, d.height * 0.20f),
-                    Offset(d.width * 0.20f, d.height * 0.80f), d.width * 0.16f, StrokeCap.Round)
-                drawCircle(Color.White, d.width * 0.10f, Offset(d.width * 0.20f, d.height * 0.80f))
-            }
-        }
-        Spacer(Modifier.height(14.dp))
-        RoleCard(
-            title = "请家人帮忙",
-            sub = "共享我的屏幕",
-            primary = false,
-            onClick = { onPick("helpee") },
-        ) {
-            com.lcw.assist.ui.GlyphIcon(com.lcw.assist.ui.Glyph.Phone, Color.White, Modifier.size(28.dp))
-        }
-        Spacer(Modifier.height(22.dp))
-        ContextHelp("两台手机都安装本应用。\n\n需要帮助的一方选择“请家人帮忙”，把配对码告诉家人；家人选择“帮助家人”，输入配对码。")
-        Spacer(Modifier.height(20.dp))
-    }
-}
-
-@Composable
-private fun RoleCard(
-    title: String,
-    sub: String,
-    primary: Boolean,
-    onClick: () -> Unit,
-    icon: @Composable () -> Unit,
-) {
-    val bg = if (primary) Ui.PrimaryDark else Ui.Secondary
-    Card(
-        Modifier
-            .fillMaxWidth()
-            .clip(Ui.CardShape)
-            .clickable(onClick = onClick),
-        shape = Ui.CardShape,
-        colors = CardDefaults.cardColors(containerColor = bg),
-    ) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 18.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(title, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                Text(sub, fontSize = 14.sp, lineHeight = 20.sp, color = Color.White.copy(alpha = 0.85f),
-                    modifier = Modifier.padding(top = 4.dp))
-            }
-            Box(
-                Modifier.size(46.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.18f)),
-                contentAlignment = Alignment.Center,
-            ) { icon() }
-        }
-    }
-}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -440,18 +301,18 @@ private fun FamilyBar(revision: Int, add: () -> Unit) {
     // 窄屏 + 大字体时两个按钮放不下一行；用 FlowRow 整体换行，
     // 而不是让"＋ 添加家人"在按钮内部断成"＋ 添加 / 家人"这种孤字。
     FlowRow(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        Modifier.fillMaxWidth().glass().padding(horizontal = 8.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalArrangement = Arrangement.Center,
     ) {
-        TextButton(onClick = { show = true }, enabled = !busy) {
-            Text("我的家人（${people.size}）", fontSize = 17.sp, maxLines = 1)
+        TextButton(onClick = { show = true }, enabled = !busy, modifier = Modifier.heightIn(min = touchSize)) {
+            Text("我的家人（${people.size}）", fontSize = 17.sp)
         }
-        TextButton(onClick = add, enabled = !busy) {
-            Text("＋ 添加家人", fontSize = 17.sp, maxLines = 1)
+        TextButton(onClick = add, enabled = !busy, modifier = Modifier.heightIn(min = touchSize)) {
+            Text("＋ 添加家人", fontSize = 17.sp)
         }
     }
-    if (show) AlertDialog(onDismissRequest = { show = false },
+    if (show) AlertDialog(onDismissRequest = { show = false }, shape = Ui.CardShape, containerColor = Ui.Card,
         title = { Text("我的家人") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -470,27 +331,26 @@ private fun FamilyBar(revision: Int, add: () -> Unit) {
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalArrangement = Arrangement.Center,
                     ) {
-                        TextButton(enabled = index != 0 && AssistLink.isController, onClick = { AssistLink.choose(person); show = false }) {
-                            Text(if (index == 0) "当前 · $status" else status, maxLines = 1)
-                        }
-                        TextButton(onClick = { remove = person }) { Text("解除配对", color = Color(0xFFB42318), maxLines = 1) }
+                        if (index != 0 && AssistLink.isController) {
+                            TextButton(onClick = { AssistLink.choose(person); show = false }, modifier = Modifier.heightIn(min = touchSize)) {
+                                Text(status)
+                            }
+                        } else Text(if (index == 0) "当前 · $status" else status, color = Ui.TextSecondary)
+                        TextButton(onClick = { remove = person }, modifier = Modifier.heightIn(min = touchSize)) { Text("解除配对", color = Ui.Red) }
                     }
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { show = false }) { Text("完成") } })
+        confirmButton = { TextButton(onClick = { show = false }, modifier = Modifier.heightIn(min = touchSize)) { Text("完成") } })
     remove?.let { person ->
-        AlertDialog(onDismissRequest = { remove = null }, title = { Text("解除与${person.name}的配对？") },
-            text = { Text("其余家人仍会保留。再次添加需要新的配对码。") },
-            confirmButton = { TextButton(onClick = {
+        AssistDialog("解除配对？", "将解除与${person.name}的配对。其余家人仍会保留，再次添加需要新的配对码。",
+            "确认解除", danger = true, onConfirm = {
                 if (person in AssistLink.prefs.family()) {
                     AssistLink.choose(person)
                     AssistLink.unpair {}
                 }
                 show = false
-                remove = null
-            }) { Text("确认解除", color = Color(0xFFB42318)) } },
-            dismissButton = { TextButton(onClick = { remove = null }) { Text("取消") } })
+            }, onDismiss = { remove = null })
     }
 }
 
@@ -502,35 +362,27 @@ private fun DigitBoxes(
     activeColor: Color,
     modifier: Modifier = Modifier,
     showCursor: Boolean = false,
-    onTap: (() -> Unit)? = null,
 ) {
-    Row(
-        modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        repeat(6) { i ->
-            val ch = code.getOrNull(i)
-            val active = showCursor && i == code.length && code.length < 6
-            val border by animateColorAsState(if (ch != null || active) activeColor else Ui.Border, tween(180), label = "digitBorder")
-            Box(
-                Modifier
-                    .weight(1f).heightIn(min = 62.dp)
-                    .clip(Ui.ChipShape)
-                    .background(Color.White)
-                    .border(2.dp, border, Ui.ChipShape)
-                    .let { m -> if (onTap != null) m.clickable { onTap() } else m }
-                    .clearAndSetSemantics {},
-                contentAlignment = Alignment.Center,
-            ) {
-                if (ch != null) {
-                    SpringFeedback(ch) { Text(ch.toString(), fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Ui.Ink) }
-                } else if (active) {
-                    Box(
-                        Modifier
-                            .width(2.dp)
-                            .height(30.dp)
-                            .background(activeColor)
-                    )
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val gap = if (maxWidth < 300.dp) 4.dp else 8.dp
+        val digitWidth = (maxWidth - gap * 5) / 6
+        // 六位始终按读码顺序排成一行，按格子宽度限制极端系统字号下的数字上限。
+        val textSize = with(LocalDensity.current) { minOf(30.sp.toDp(), digitWidth * 1.28f).toSp() }
+        val shape = RoundedCornerShape(14.dp)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+            repeat(6) { i ->
+                val ch = code.getOrNull(i)
+                val active = showCursor && i == code.length
+                val border by animateColorAsState(if (ch != null || active) activeColor else Ui.Border, tween(180), label = "digitBorder")
+                Box(Modifier.weight(1f).heightIn(min = if (LocalLargeMode.current) 78.dp else 64.dp)
+                    .clip(shape).background(if (active) Ui.PrimaryBg else Color.White.copy(alpha = 0.9f))
+                    .border(if (active) 2.dp else 1.dp, border, shape)
+                    .clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
+                    if (ch != null) {
+                        SpringFeedback(ch) { Text(ch.toString(), fontSize = textSize, fontWeight = FontWeight.Bold, color = Ui.TextPrimary) }
+                    } else if (active) {
+                        Box(Modifier.width(2.dp).height(30.dp).background(activeColor))
+                    }
                 }
             }
         }
@@ -566,12 +418,10 @@ private fun PairScreen(done: () -> Unit = {}) {
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Spacer(Modifier.height(20.dp))
-        FuDiamond(64.dp)
+        AssistCard { SetupSteps(controller = false, paired = false) }
         Spacer(Modifier.height(20.dp))
-        SetupSteps(controller = false, paired = false)
-        Spacer(Modifier.height(20.dp))
-        Text("告诉家人配对码", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Ui.TextPrimary)
-        Text("对方会看到本机名称：${AssistLink.prefs.deviceName}", fontSize = 14.sp, color = Ui.GoldLite)
+        Text("告诉家人配对码", fontSize = 25.sp, fontWeight = FontWeight.Bold, color = Ui.TextPrimary)
+        Text("对方会看到本机名称：${AssistLink.prefs.deviceName}", fontSize = 14.sp, color = Ui.TextSecondary)
         Spacer(Modifier.height(26.dp))
         DigitBoxes(code, Ui.PrimaryDark, Modifier.semantics { contentDescription = "配对码 $code" })
         Spacer(Modifier.height(24.dp))
@@ -584,7 +434,7 @@ private fun PairScreen(done: () -> Unit = {}) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 AnimatedDots()
                 Spacer(Modifier.width(10.dp))
-                Text("等待输入 · ${remaining / 60}分${remaining % 60}秒", fontSize = 16.sp, color = Ui.GoldLite)
+                Text("等待输入 · ${remaining / 60}分${remaining % 60}秒", fontSize = 16.sp, color = Ui.TextSecondary)
             }
             Spacer(Modifier.height(14.dp))
             CopyDoneButton("复制配对码", enabled = code.length == 6) {
@@ -605,7 +455,6 @@ private fun ClaimScreen(done: () -> Unit = {}) {
     var code by remember { mutableStateOf("") }
     var err by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
-    val focusReq = remember { FocusRequester() }
     var cancelClaim by remember { mutableStateOf<(() -> Unit)?>(null) }
     DisposableEffect(Unit) { onDispose { cancelClaim?.invoke() } }
 
@@ -636,18 +485,19 @@ private fun ClaimScreen(done: () -> Unit = {}) {
     }
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(scroll)
-            .padding(horizontal = 24.dp).imePadding(),
+        Modifier.fillMaxSize().imePadding().verticalScroll(scroll)
+            .padding(horizontal = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Spacer(Modifier.height(20.dp))
-        SetupSteps(controller = true, paired = false)
+        AssistCard { SetupSteps(controller = true, paired = false) }
         Spacer(Modifier.height(20.dp))
-        Text("输入配对码", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Ui.TextPrimary)
-        Text("本机名称：${AssistLink.prefs.deviceName}", fontSize = 14.sp, color = Ui.GoldLite)
+        Text("输入配对码", fontSize = 25.sp, fontWeight = FontWeight.Bold, color = Ui.TextPrimary)
+        Text("本机名称：${AssistLink.prefs.deviceName}", fontSize = 14.sp, color = Ui.TextSecondary)
         Spacer(Modifier.height(26.dp))
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            // 真实输入框铺满整行：长按任何位置都能呼出系统的粘贴菜单
+            DigitBoxes(code, Ui.Primary, showCursor = true)
+            // 输入框在数字格上层，整行均可点按或长按粘贴。
             BasicTextField(
                 value = code,
                 onValueChange = { v -> code = v.filter { it.isDigit() }.take(6); err = null },
@@ -657,11 +507,9 @@ private fun ClaimScreen(done: () -> Unit = {}) {
                 textStyle = TextStyle(color = Color.Transparent, fontSize = 30.sp, lineHeight = 70.sp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(70.dp)
-                    .focusRequester(focusReq)
+                    .height(if (LocalLargeMode.current) 82.dp else 70.dp)
                     .semantics { contentDescription = "配对码输入框" },
             )
-            DigitBoxes(code, Ui.Primary, showCursor = true, onTap = { focusReq.requestFocus() })
         }
         Spacer(Modifier.height(10.dp))
         Text(
@@ -682,7 +530,7 @@ private fun ClaimScreen(done: () -> Unit = {}) {
                         err = "剪贴板里没有找到 6 位数字"
                     }
                 },
-                shape = Ui.ChipShape,
+                shape = Ui.ChipShape, modifier = Modifier.heightIn(min = touchSize),
             ) { Text("粘贴", fontSize = 18.sp) }
         }
         val e = err
@@ -701,37 +549,6 @@ private fun ClaimScreen(done: () -> Unit = {}) {
 }
 
 // ---------------------------------------------------------------------- 被协助端首页
-
-/** 呼吸圆环：待命 = 珊瑚脉动；协助中 = 红色实心。 */
-@Composable
-private fun PulseMark(live: Boolean) {
-    val transition = rememberInfiniteTransition(label = "pulse")
-    val p by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(2400), RepeatMode.Restart),
-        label = "p",
-    )
-    Canvas(Modifier.size(120.dp)) {
-        val m = this.size.minDimension
-        val c = if (live) Ui.Red else Ui.Primary
-        if (!live) {
-            repeat(3) { i ->
-                val t = (p + i / 3f) % 1f
-                drawCircle(
-                    c.copy(alpha = (1f - t) * 0.30f),
-                    radius = m / 2 * (0.35f + 0.65f * t),
-                )
-            }
-            drawCircle(c, m * 0.18f)
-        } else {
-            drawCircle(c.copy(alpha = 0.16f), m * 0.48f)
-            drawCircle(c.copy(alpha = 0.32f), m * 0.34f)
-            drawCircle(c, m * 0.20f)
-            drawCircle(Color.White, m * 0.07f)
-        }
-    }
-}
 
 @Composable
 private fun currentPerms(): Perms {
@@ -753,16 +570,16 @@ private fun NotificationSetup(perms: Perms) {
     val ctx = LocalContext.current
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { AssistLink.sendPerms() }
     if (!perms.notif) {
-        Button(onClick = {
+        ActionButton("开启通知", onClick = {
             if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
                 launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
             else openPerm(ctx, "notif")
-        }, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) { Text("开启通知", fontSize = 20.sp) }
+        }, modifier = Modifier.fillMaxWidth())
     }
 }
 
 @Composable
-private fun SessionWait(timing: SessionTiming?) {
+private fun SessionWait(timing: SessionTiming?, compact: Boolean = false) {
     val activity = androidx.activity.compose.LocalActivity.current as? ComponentActivity
     var visible by remember { mutableStateOf(activity?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) ?: true) }
     DisposableEffect(activity) {
@@ -773,14 +590,29 @@ private fun SessionWait(timing: SessionTiming?) {
     var now by remember { mutableLongStateOf(android.os.SystemClock.elapsedRealtime()) }
     LaunchedEffect(timing, visible) { while (visible && timing != null) { now = android.os.SystemClock.elapsedRealtime(); delay(250) } }
     if (timing != null) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (visible && timing.phase != WaitPhase.PAUSED) CircularProgressIndicator(Modifier.size(24.dp))
+        if (!compact && visible && timing.phase != WaitPhase.PAUSED) CircularProgressIndicator(Modifier.size(24.dp))
         // 不设置 liveRegion，避免读屏每秒播报。
-        Text("剩余 ${timing.remainingSeconds(now)} 秒", fontSize = 16.sp, color = Ui.TextSecondary)
+        val seconds = timing.remainingSeconds(now)
+        Text(if (compact) "$seconds 秒" else "剩余 $seconds 秒", fontSize = 16.sp, color = Ui.TextSecondary)
     }
 }
 
 @Composable
-private fun HelpeeHome(setup: Boolean, onSetupDone: () -> Unit) {
+private fun ShareOnlyButton(modifier: Modifier) {
+    val ctx = LocalContext.current
+    BoxWithConstraints(modifier) {
+        val split = with(LocalDensity.current) { 19.sp.toDp() } * 12 + 32.dp > maxWidth
+        val label = if (split) "仅共享屏幕\n（看屏与标注）" else "仅共享屏幕（看屏与标注）"
+        ActionButton(label, {
+            ctx.startActivity(Intent(ctx, CaptureActivity::class.java).setAction(CaptureActivity.ACTION_ACCEPT)
+                .putExtra("sid", AssistLink.sid))
+        }, Modifier.fillMaxWidth())
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun HelpeeHome(shortLandscape: Boolean, setup: Boolean, onSetupDone: () -> Unit, family: @Composable () -> Unit) {
     val ctx = LocalContext.current
     val connection by AssistLink.connection.collectAsState()
     val peer by AssistLink.peerName.collectAsState()
@@ -799,36 +631,69 @@ private fun HelpeeHome(setup: Boolean, onSetupDone: () -> Unit) {
         !perms.service -> "接收服务未启动，请重试"
         else -> null
     }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        PeerHeader(name, controller = false)
-        StatusCard(assistanceStatus(session, connection, recovering, ready, false, name, issue))
-        SessionWait(timing)
+    val scroll = key(session) { rememberScrollState() }
+    val incoming = session == Session.REQUESTED
+    // 悬浮结束按钮随字号改变宽度，接收开关和收回权限始终与其留出间隔。
+    val endInset by CaptureService.endButtonInsetPx.collectAsState()
+    val trailing = with(LocalDensity.current) { maxOf(20.dp, endInset.toDp() + 8.dp) }
+    Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(start = 20.dp, end = trailing)
+        .padding(vertical = if (shortLandscape) 4.dp else 12.dp),
+        verticalArrangement = Arrangement.spacedBy(if (incoming) 10.dp else 16.dp)) {
+        if (session == Session.IDLE) PeerHeader(name, controller = false)
+        val status = assistanceStatus(session, connection, recovering, ready, false, name, issue)
+        if (incoming) {
+            @Composable
+            fun identity() {
+                Text(status.title, fontSize = 20.sp, color = Ui.PrimaryDark, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            }
+            if (shortLandscape) {
+                Row(Modifier.fillMaxWidth().glass().padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(Modifier.weight(0.38f)) { identity(); SessionWait(timing) }
+                    Text(AssistLink.sharingNotice, fontSize = 14.sp, color = Ui.TextSecondary,
+                        modifier = Modifier.weight(0.62f))
+                }
+            } else {
+                AssistCard(padding = 12.dp) {
+                    identity()
+                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalArrangement = Arrangement.Center) {
+                        Text("设备尾号 ${AssistLink.prefs.peerId?.takeLast(4)}", color = Ui.TextSecondary)
+                        SessionWait(timing, compact = LocalDensity.current.fontScale > 1.55f)
+                    }
+                }
+                NoticeBar(AssistLink.sharingNotice)
+                ShareOnlyButton(Modifier.fillMaxWidth())
+            }
+        } else {
+            StatusCard(status)
+            SessionWait(timing)
+        }
         when (session) {
             Session.REQUESTED -> {
-                Text("请求来自 $name（${AssistLink.prefs.peerId?.takeLast(4)}）。仅共享时，家人可以看屏和标注；允许代操作后，家人可以点击、滑动、返回上一级或回到桌面。", color = Ui.TextSecondary)
-                Text(AssistLink.sharingNotice, color = Ui.TextSecondary)
-                ActionButton("仅共享屏幕（看屏与标注）", { ctx.startActivity(Intent(ctx, CaptureActivity::class.java).setAction(CaptureActivity.ACTION_ACCEPT).putExtra("sid", AssistLink.sid)) }, Modifier.fillMaxWidth())
                 if (perms.a11y && AssistAccessibilityService.current != null) {
-                    Text("允许代操作后对方可以点击、滑动、返回或回桌面；本机会先回到桌面。请勿打开支付或密码页面。", color = Ui.TextSecondary)
+                    NoticeBar("允许代操作后，本机会先回到桌面。家人可以点击、滑动、返回或回桌面。请勿打开支付或密码页面。", tone = Tone.Warn)
                     ActionButton("共享并允许本次代操作", {
                         ctx.startActivity(Intent(ctx, CaptureActivity::class.java).setAction(CaptureActivity.ACTION_ACCEPT)
                             .putExtra("sid", AssistLink.sid).putExtra("control", true))
                     }, Modifier.fillMaxWidth(), outlined = true)
                 } else ActionButton(if (perms.a11y) "服务未连接，请重新开启无障碍" else "设置无障碍，允许代操作", { openPerm(ctx, "a11y") }, Modifier.fillMaxWidth(), outlined = true)
-                ActionButton("暂不接受", { AssistLink.decline() }, Modifier.fillMaxWidth(), outlined = true)
             }
             Session.PAUSED -> ActionButton("继续共享", { ctx.startActivity(Intent(ctx, CaptureActivity::class.java).setAction(CaptureActivity.ACTION_RESUME).putExtra("sid", AssistLink.sid)) }, Modifier.fillMaxWidth())
             else -> Unit
         }
-        if (session in listOf(Session.LIVE, Session.ACCEPTED, Session.PAUSED)) {
-            ActionButton("结束协助", { AssistLink.endSession() }, Modifier.fillMaxWidth(), danger = true)
-        } else if (session == Session.IDLE) {
+        if (session == Session.IDLE) {
             when {
                 !perms.notif -> NotificationSetup(perms)
                 !perms.overlay -> ActionButton("开启悬浮窗", { openPerm(ctx, "overlay") }, Modifier.fillMaxWidth())
                 receiving && !perms.service -> ActionButton("重新启动接收", { AssistLink.setReceiving(true) }, Modifier.fillMaxWidth())
             }
         }
+        val control by AssistLink.control.collectAsState()
+        if (control && session == Session.LIVE) ActionButton("收回操作权限，继续看屏", { AssistLink.revokeControl() }, Modifier.fillMaxWidth(), outlined = true)
+        ReceiveControl(receiving) { AssistLink.setReceiving(it) }
+        if (session == Session.IDLE) family()
         if (session == Session.IDLE && receiving && perms.notif && perms.overlay && !perms.battery) {
             ActionButton("允许后台运行", { openPerm(ctx, "battery") }, Modifier.fillMaxWidth(), outlined = true)
             Text("关闭电池优化，降低切到相机、游戏等应用时协助被系统终止的概率。", color = Ui.TextSecondary)
@@ -837,20 +702,17 @@ private fun HelpeeHome(setup: Boolean, onSetupDone: () -> Unit) {
             ActionButton("开启代操作权限（可选）", { openPerm(ctx, "a11y") }, Modifier.fillMaxWidth(), outlined = true)
             Text("在无障碍设置中开启「远程协助」。每次仍需你单独同意。", color = Ui.TextSecondary)
         }
-        val control by AssistLink.control.collectAsState()
-        if (control && session == Session.LIVE) ActionButton("收回操作权限，继续看屏", { AssistLink.revokeControl() }, Modifier.fillMaxWidth(), outlined = true)
-        ReceiveControl(receiving) { AssistLink.setReceiving(it) }
         if (setup && session == Session.IDLE) {
             SetupSteps(false, true, perms.notif, perms.overlay, ready)
             if (perms.notif && perms.overlay) ActionButton("完成设置", onSetupDone, Modifier.fillMaxWidth())
         }
         if (session == Session.IDLE && reason != null) NoticeBar(reasonText(reason!!), tone = Tone.Info)
-        ContextHelp("收到家人请求后，点击同意并完成系统共享授权。默认仅看屏，也可单独允许本次代操作。\n\n涉及密码或支付时，请先停止共享。")
+        ContextHelp("收到家人请求后，点击同意并完成系统共享授权。默认仅看屏，也可单独允许本次代操作。\n\n红色「结束」按钮可以上下拖动，轻点即可停止共享。涉及密码或支付时，请先停止共享。")
     }
 }
 
 @Composable
-private fun ControllerHome(setup: Boolean, onSetupDone: () -> Unit) {
+private fun ControllerHome(setup: Boolean, onSetupDone: () -> Unit, family: @Composable () -> Unit) {
     val ctx = LocalContext.current
     val connection by AssistLink.connection.collectAsState()
     val online by AssistLink.peerOnline.collectAsState()
@@ -874,22 +736,40 @@ private fun ControllerHome(setup: Boolean, onSetupDone: () -> Unit) {
     }
     var confirmEnd by remember { mutableStateOf(false) }
     val name = peer.ifEmpty { "已配对的家人" }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        PeerHeader(name, controller = true) { FestiveLantern(online, 34.dp) }
-        StatusCard(assistanceStatus(session, connection, recovering, unavailable == null, true, name, unavailable))
-        NotificationSetup(perms)
+    val scroll = key(session) { rememberScrollState() }
+    val short = LocalWindowInfo.current.containerDpSize.height < 450.dp
+    Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = 20.dp, vertical = if (short) 4.dp else 12.dp),
+        verticalArrangement = Arrangement.spacedBy(if (short) 10.dp else 16.dp)) {
+        val status = assistanceStatus(session, connection, recovering, unavailable == null, true, name, unavailable)
+        if (session == Session.IDLE) {
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                if (maxWidth >= 520.dp || (short && maxWidth >= 448.dp)) Row(horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    PeerHeader(name, controller = true, online = online, modifier = Modifier.weight(1f))
+                    StatusCard(status, Modifier.weight(1f))
+                } else Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    PeerHeader(name, controller = true, online = online)
+                    StatusCard(status)
+                }
+            }
+        } else {
+            StatusCard(if (session == Session.LIVE && !recovering) status else status.copy(detail = "$name · ${status.detail}"))
+        }
+        if (session == Session.IDLE) NotificationSetup(perms)
         SessionWait(timing)
         when (session) {
             Session.IDLE -> {
                 ActionButton("开始帮助", { AssistLink.request() }, Modifier.fillMaxWidth(), enabled = unavailable == null)
                 if (reason != null) NoticeBar(reasonText(reason!!))
+                family()
             }
             Session.REQUESTED, Session.ACCEPTED -> ActionButton("取消请求", { AssistLink.endSession() }, Modifier.fillMaxWidth(), outlined = true)
             Session.LIVE, Session.PAUSED -> {
                 ActionButton("返回看屏", { ctx.startActivity(Intent(ctx, AssistActivity::class.java)) }, Modifier.fillMaxWidth())
-                ActionButton("结束协助", { confirmEnd = true }, Modifier.fillMaxWidth(), outlined = true)
+                ActionButton("结束协助", { confirmEnd = true }, Modifier.fillMaxWidth(), danger = true)
             }
         }
+        if (session != Session.IDLE) NotificationSetup(perms)
         if (setup && session == Session.IDLE) {
             SetupSteps(true, true, perms.notif, ready = perms.notif && connection == ConnectionState.CONNECTED)
             if (perms.notif) ActionButton("完成设置", onSetupDone, Modifier.fillMaxWidth())

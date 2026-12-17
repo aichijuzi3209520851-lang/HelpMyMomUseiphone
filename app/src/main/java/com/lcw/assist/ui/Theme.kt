@@ -15,11 +15,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -27,104 +30,106 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.Typography
-import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import com.lcw.assist.session.AssistLink
 
-/**
- * 设计令牌：春节「剪春」视觉主题（朱砂 / 赤金 / 宣纸米 / 陈酱红）。
- *
- * 只改颜色与形状，不改任何功能文案、字号与交互；字号层级沿用原值，
- * 保证 320dp 窄屏 + 大字体下的既有适配（FlowRow / maxLines=1）不受影响。
- */
+/** 晴湾。标注用色与界面分开，保证两端画笔一致。 */
 object Ui {
-    // 主题色
-    val Cinnabar = Color(0xFFB4231F)      // 朱砂：印章
-    val Vermilion = Color(0xFFD2402E)     // 银朱：强调
-    val Oxblood = Color(0xFF5C1416)       // 酱红：底色
-    val OxbloodDeep = Color(0xFF3C0E10)   // 陈酱：幕布
-    val Gold = Color(0xFFD9A94A)          // 赤金：描边
-    val GoldLite = Color(0xFFF0D69A)      // 淡金：高光
-    val Rice = Color(0xFFF6E8CE)          // 宣纸米：正文
-    val Ink = Color(0xFF2A1412)           // 暖墨
-
-    // 兼容既有引用：主色映射到朱砂系
-    val Primary = Vermilion
-    val PrimaryDark = Cinnabar
-    val PrimaryBg = Color(0xFF3C0E10)
-    val Secondary = Gold
-
-    // 笔迹颜色画在对方屏幕画面上，不随主题变化
+    val Primary = Color(0xFF086883)
+    val PrimaryDark = Color(0xFF045571)
+    val PrimaryBg = Color(0xFFD8EFF7)
+    val Secondary = Color(0xFF22627C)
     val InkRed = Color(0xFFE53935)
     val InkYellow = Color(0xFFFFC400)
 
-    // 状态色：保持「绿=正常、橙=注意、红=警示」的语义，只做深底可读化
-    val Green = Color(0xFF5FB894)
-    val GreenBg = Color(0x2A5FB894)
-    val GreenText = Color(0xFF9BE0BE)
-    val Amber = Color(0xFFE0A93B)
-    val AmberBg = Color(0x2AE0A93B)
-    val Red = Color(0xFFE05A48)
-    val RedBg = Color(0x2AE05A48)
+    val Green = Color(0xFF067153)
+    val GreenBg = Color(0xFFE1F6EF)
+    val GreenText = Color(0xFF045D45)
+    val Amber = Color(0xFF81430E)
+    val AmberBg = Color(0xFFFFF1DD)
+    val Red = Color(0xFFB32636)
+    val RedBg = Color(0xFFFFE9E9)
 
-    val Bg = Oxblood
-    val Card = Color(0xFF4A1013)
-    val Border = Color(0x55D9A94A)
-    val TextPrimary = Rice
-    val TextSecondary = Color(0xFFD9C49A)
-    val TextTertiary = Color(0xFFC4A878)
+    val Bg = Color(0xFFEDF7FC)
+    val Card = Color(0xFFFAFDFF)
+    val Border = Color(0x33264F69)
+    val TextPrimary = Color(0xFF102F44)
+    val TextSecondary = Color(0xFF365368)
+    val TextTertiary = Color(0xFF466075)
 
-    // 看屏界面（深色）
-    val LiveBg = OxbloodDeep
-    val Dock = Color(0xF22A0A0C)
-    val DockChip = Color(0xFF4A1013)
+    val LiveBg = Color(0xFF081727)
+    val Dock = Color(0xFF122639)
+    val DockChip = Color(0xFF263F55)
 
-    // 朱印与窗格用方角，不再是通用圆角卡片
-    val CardShape = RoundedCornerShape(4.dp)
-    val ChipShape = RoundedCornerShape(4.dp)
+    val CardShape = RoundedCornerShape(28.dp)
+    val ChipShape = RoundedCornerShape(18.dp)
+}
+
+val LocalLargeMode = compositionLocalOf { false }
+
+val touchSize: Dp
+    @Composable get() = if (LocalLargeMode.current) 56.dp else 48.dp
+
+internal fun displayDensity(system: Density, large: Boolean): Density {
+    // 超出 2 倍会丢失部分设备对标题的非线性缩放。用户已经选了更大字号时仍遵循系统。
+    if (!large || system.fontScale >= 2f) return system
+    return Density(system.density, (system.fontScale * 1.2f).coerceIn(1.32f, 2f))
 }
 
 @Composable
-fun AssistTheme(
-    backdrop: FestiveBackdropKind = FestiveBackdropKind.Main,
-    content: @Composable () -> Unit,
-) {
-    MaterialTheme(
-        colorScheme = darkColorScheme(
-            primary = Ui.Vermilion,
-            onPrimary = Ui.Rice,
-            secondary = Ui.Gold,
-            onSecondary = Ui.OxbloodDeep,
-            background = Ui.Oxblood,
-            onBackground = Ui.Rice,
-            surface = Ui.Card,
-            onSurface = Ui.Rice,
-            outline = Ui.Gold,
-            error = Ui.Red,
-            onError = Ui.Rice,
-        ),
-        typography = Typography(
-            bodyLarge = TextStyle(fontSize = 18.sp, lineHeight = 27.sp),
-            bodyMedium = TextStyle(fontSize = 18.sp, lineHeight = 27.sp),
-            bodySmall = TextStyle(fontSize = 14.sp, lineHeight = 21.sp),
-            labelLarge = TextStyle(fontSize = 20.sp, fontWeight = FontWeight.Medium),
-        ),
-    ) {
-        Box(Modifier.fillMaxSize()) {
-            FestiveBackdrop(backdrop)
-            content()
+fun AssistTheme(stage: Boolean = false, content: @Composable () -> Unit) {
+    val large = if (LocalInspectionMode.current) false else AssistLink.prefs.largeMode.collectAsState().value
+    val system = LocalDensity.current
+    // 保留系统字号与物理密度。仅在本应用的排版树中放大字形，不缩小可用屏宽。
+    val density = displayDensity(system, large)
+    CompositionLocalProvider(LocalLargeMode provides large, LocalDensity provides density) {
+        MaterialTheme(
+            colorScheme = lightColorScheme(
+                primary = Ui.Primary, onPrimary = Color.White, primaryContainer = Ui.PrimaryBg,
+                onPrimaryContainer = Ui.PrimaryDark, secondary = Ui.Secondary, onSecondary = Color.White,
+                secondaryContainer = Ui.PrimaryBg, onSecondaryContainer = Ui.PrimaryDark,
+                background = Ui.Bg, onBackground = Ui.TextPrimary, surface = Ui.Card,
+                surfaceContainerHigh = Ui.Card, onSurface = Ui.TextPrimary,
+                surfaceVariant = Ui.PrimaryBg, onSurfaceVariant = Ui.TextSecondary,
+                outline = Ui.TextTertiary, outlineVariant = Ui.Border, surfaceTint = Ui.Primary,
+                error = Ui.Red, onError = Color.White,
+            ),
+            typography = Typography(
+                bodyLarge = TextStyle(fontSize = 17.sp, lineHeight = 1.46.em),
+                bodyMedium = TextStyle(fontSize = 16.sp, lineHeight = 1.46.em),
+                bodySmall = TextStyle(fontSize = 14.sp, lineHeight = 1.45.em),
+                labelLarge = TextStyle(fontSize = 16.sp, lineHeight = 1.35.em, fontWeight = FontWeight.Medium),
+                titleLarge = TextStyle(fontSize = 22.sp, lineHeight = 1.35.em, fontWeight = FontWeight.Bold),
+                headlineSmall = TextStyle(fontSize = 21.sp, lineHeight = 1.35.em, fontWeight = FontWeight.Bold),
+            ),
+        ) {
+            Box(Modifier.fillMaxSize().background(if (stage) Ui.LiveBg else Ui.Bg)) {
+                if (!stage) TideBackdrop()
+                content()
+            }
         }
     }
 }
@@ -231,11 +236,20 @@ fun ToolIcon(kind: ToolKind, color: Color, modifier: Modifier = Modifier) {
     Canvas(modifier) {
         val w = size.width
         val h = size.height
-        val sw = w * 0.13f
+        val sw = w * 0.095f
         when (kind) {
             ToolKind.Pen -> {
-                drawLine(color, Offset(w * 0.74f, h * 0.26f), Offset(w * 0.32f, h * 0.68f), sw, StrokeCap.Round)
-                drawCircle(color, sw * 0.62f, Offset(w * 0.26f, h * 0.74f))
+                val nib = Path().apply {
+                    moveTo(w * 0.14f, h * 0.86f)
+                    lineTo(w * 0.19f, h * 0.63f)
+                    lineTo(w * 0.66f, h * 0.16f)
+                    quadraticTo(w * 0.73f, h * 0.09f, w * 0.82f, h * 0.18f)
+                    quadraticTo(w * 0.91f, h * 0.27f, w * 0.84f, h * 0.34f)
+                    lineTo(w * 0.37f, h * 0.81f)
+                    close()
+                }
+                drawPath(nib, color, style = Stroke(sw * 0.82f, join = StrokeJoin.Round))
+                drawLine(color, Offset(w * 0.56f, h * 0.26f), Offset(w * 0.74f, h * 0.44f), sw * 0.82f)
             }
             ToolKind.Circle -> drawCircle(color, w * 0.32f, Offset(w / 2, h / 2), style = Stroke(sw))
             ToolKind.Arrow -> {
@@ -251,10 +265,16 @@ fun ToolIcon(kind: ToolKind, color: Color, modifier: Modifier = Modifier) {
                 drawCircle(color.copy(alpha = 0.55f), w * 0.44f, center, style = Stroke(sw * 0.5f))
             }
             ToolKind.Undo -> {
-                drawArc(color, 180f, 250f, false, Offset(w * 0.16f, h * 0.2f),
-                    androidx.compose.ui.geometry.Size(w * 0.68f, h * 0.68f), style = Stroke(sw))
-                drawLine(color, Offset(w * 0.34f, h * 0.18f), Offset(w * 0.13f, h * 0.34f), sw, StrokeCap.Round)
-                drawLine(color, Offset(w * 0.34f, h * 0.18f), Offset(w * 0.36f, h * 0.42f), sw, StrokeCap.Round)
+                val tip = Offset(w * 0.13f, h * 0.41f)
+                val arrow = Path().apply {
+                    moveTo(w * 0.36f, h * 0.18f)
+                    lineTo(tip.x, tip.y)
+                    lineTo(w * 0.36f, h * 0.64f)
+                    moveTo(tip.x, tip.y)
+                    lineTo(w * 0.49f, tip.y)
+                    cubicTo(w * 0.73f, tip.y, w * 0.87f, h * 0.55f, w * 0.87f, h * 0.82f)
+                }
+                drawPath(arrow, color, style = Stroke(sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
             }
             ToolKind.Clear -> {
                 drawLine(color, Offset(w * 0.2f, h * 0.25f), Offset(w * 0.8f, h * 0.25f), sw, StrokeCap.Round)
@@ -294,7 +314,7 @@ fun ToolIcon(kind: ToolKind, color: Color, modifier: Modifier = Modifier) {
 }
 
 /**
- * 统一弹窗：20dp 圆角、主次按钮分明。
+ * 统一弹窗：28dp 圆角、主次按钮分明。
  * danger = 破坏性操作（解除配对、结束协助）时，确认按钮用红色。
  */
 @Composable
@@ -310,13 +330,13 @@ fun AssistDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(20.dp),
+        shape = Ui.CardShape,
         containerColor = Ui.Card,
         title = {
             Text(title, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Ui.TextPrimary)
         },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(text, fontSize = 16.sp, lineHeight = 24.sp, color = Ui.TextSecondary)
                 if (extra != null) {
                     Spacer(Modifier.height(12.dp))
@@ -327,7 +347,8 @@ fun AssistDialog(
         confirmButton = {
             Button(
                 onClick = { onDismiss(); onConfirm() },
-                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.heightIn(min = touchSize),
+                shape = Ui.ChipShape,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = if (danger) Ui.Red else Ui.Primary,
                 ),
@@ -337,7 +358,7 @@ fun AssistDialog(
         },
         dismissButton = {
             if (dismiss != null) {
-                OutlinedButton(onClick = onDismiss, shape = RoundedCornerShape(12.dp)) {
+                OutlinedButton(onClick = onDismiss, modifier = Modifier.heightIn(min = touchSize), shape = Ui.ChipShape) {
                     Text(dismiss, color = Ui.TextSecondary)
                 }
             }

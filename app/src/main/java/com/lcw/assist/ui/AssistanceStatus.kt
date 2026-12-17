@@ -21,7 +21,8 @@ fun assistanceStatus(
     session == Session.PAUSED -> AssistanceStatus("共享已暂停", if (controller) "请联系家人解锁并继续共享" else "点击继续，重新授权共享", StatusTone.Attention)
     session == Session.REQUESTED -> AssistanceStatus(if (controller) "等待对方同意" else "$peer 想帮助你", if (controller) "请求已发出" else "同意后将共享你的屏幕", StatusTone.Waiting)
     session == Session.ACCEPTED -> AssistanceStatus("等待系统授权", if (controller) "家人正在完成投屏授权" else "请在系统弹窗中同意共享屏幕", StatusTone.Waiting)
-    session == Session.LIVE -> AssistanceStatus("协助进行中", if (controller) "正在查看 $peer 的屏幕" else "屏幕正共享给 $peer", StatusTone.Sharing)
+    session == Session.LIVE -> if (controller) AssistanceStatus("协助进行中", "正在查看 $peer 的屏幕", StatusTone.Sharing)
+        else AssistanceStatus("正在共享", "$peer 能看到你的屏幕", StatusTone.Sharing)
     connection != ConnectionState.CONNECTED -> AssistanceStatus(when (connection) {
         ConnectionState.CONNECTING -> "正在连接服务器"
         ConnectionState.RECONNECTING -> "正在重新连接"

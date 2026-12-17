@@ -17,6 +17,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -27,19 +28,18 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TooltipAnchorPosition
 import androidx.compose.material3.TooltipBox
 import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -58,26 +58,31 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import com.lcw.assist.App
 import com.lcw.assist.session.AssistLink
 import kotlinx.coroutines.delay
 
@@ -99,7 +104,7 @@ fun GlyphIcon(kind: Glyph, tint: Color, modifier: Modifier = Modifier) {
     Canvas(modifier) {
         val w = size.width
         val h = size.height
-        val sw = w * 0.13f
+        val sw = w * 0.09f
         when (kind) {
             Glyph.Chevron -> {
                 drawLine(tint, Offset(w * 0.40f, h * 0.24f), Offset(w * 0.64f, h * 0.50f), sw, StrokeCap.Round)
@@ -201,28 +206,48 @@ fun GlyphIcon(kind: Glyph, tint: Color, modifier: Modifier = Modifier) {
     }
 }
 
-/** 常见图标保持固定 48dp 热区；长按提示和读屏名称补足无文字入口。 */
+/** 图标按钮至少有 48dp 热区；长按提示和读屏名称补足无文字入口。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GlyphButton(kind: Glyph, label: String, onClick: () -> Unit) {
-    TooltipBox(positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+    TooltipBox(positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
         tooltip = { PlainTooltip { Text(label) } }, state = rememberTooltipState()) {
-        IconButton(onClick, Modifier.size(48.dp).semantics { contentDescription = label }) {
-            GlyphIcon(kind, Ui.TextPrimary, Modifier.size(24.dp))
+        IconButton(onClick, Modifier.size(touchSize).glass(CircleShape).semantics { contentDescription = label }) {
+            GlyphIcon(kind, Ui.TextPrimary, Modifier.size(if (LocalLargeMode.current) 30.dp else 24.dp))
         }
     }
 }
 
 @Composable
-fun PeerHeader(name: String, controller: Boolean, trailing: (@Composable () -> Unit)? = null) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        GlyphBadge(Glyph.Person, Ui.Secondary, box = 48.dp, icon = 28.dp)
-        Column(Modifier.weight(1f)) {
-            Text(name, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Ui.TextPrimary)
-            Text(if (controller) "我要帮助的家人" else "可以帮助我的家人", fontSize = 14.sp, color = Ui.TextSecondary)
+fun PeerHeader(name: String, controller: Boolean, modifier: Modifier = Modifier, online: Boolean? = null) {
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val large = LocalLargeMode.current
+        val tall = LocalWindowInfo.current.containerDpSize.height >= 730.dp && maxWidth >= 310.dp &&
+            LocalDensity.current.fontScale < 1.55f
+        val hero = tall && controller && online != null
+        @Composable
+        fun identity(modifier: Modifier) {
+            Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalAlignment = if (hero) Alignment.CenterHorizontally else Alignment.Start) {
+                if (LocalWindowInfo.current.containerDpSize.height >= 450.dp)
+                    Text(if (controller) "我要帮助的家人" else "可以帮助我的家人", fontSize = 15.sp, color = Ui.TextSecondary)
+                Text(name, fontSize = if (large) 30.sp else 27.sp, lineHeight = 1.25.em,
+                    fontWeight = FontWeight.Bold, color = Ui.TextPrimary,
+                    textAlign = if (hero) TextAlign.Center else TextAlign.Start)
+                if (online != null) StatusPill(if (online) "在线" else "离线", online)
+            }
         }
-        if (trailing != null) trailing()
+        if (hero) {
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Swallows(Modifier.width(if (large) 234.dp else 276.dp))
+                identity(Modifier.fillMaxWidth())
+            }
+        } else if (tall && !controller && name.length <= 12) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                identity(Modifier.weight(1f))
+                Swallows(Modifier.fillMaxWidth(if (large) 0.36f else 0.42f))
+            }
+        } else identity(Modifier.fillMaxWidth())
     }
 }
 
@@ -230,10 +255,10 @@ fun PeerHeader(name: String, controller: Boolean, trailing: (@Composable () -> U
 @Composable
 fun ContextHelp(text: String, title: String = "使用帮助") {
     var open by rememberSaveable { mutableStateOf(false) }
-    TextButton({ open = true }, Modifier.heightIn(min = 48.dp)) {
-        GlyphIcon(Glyph.Help, Ui.TextSecondary, Modifier.size(20.dp))
+    TextButton({ open = true }, Modifier.heightIn(min = touchSize)) {
+        GlyphIcon(Glyph.Help, Ui.PrimaryDark, Modifier.size(if (LocalLargeMode.current) 26.dp else 20.dp))
         Spacer(Modifier.width(8.dp))
-        Text(title, fontSize = 16.sp, color = Ui.TextSecondary)
+        Text(title, fontSize = 16.sp, color = Ui.PrimaryDark)
     }
     if (open) AssistSheet(title, onDismiss = { open = false }) {
         Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())) {
@@ -252,13 +277,13 @@ fun GlyphBadge(
     box: Dp = 34.dp,
     icon: Dp = 18.dp,
 ) {
+    val scale = if (LocalLargeMode.current) 1.24f else 1f
     Box(
-        modifier
-            .size(box)
-            .clip(RoundedCornerShape(box * 0.32f))
-            .background(tint.copy(alpha = 0.10f)),
+        modifier.size(box * scale).clip(CircleShape)
+            .background(Brush.linearGradient(listOf(tint.copy(alpha = 0.08f), tint.copy(alpha = 0.16f))))
+            .border(1.dp, Color.White.copy(alpha = 0.7f), CircleShape),
         contentAlignment = Alignment.Center,
-    ) { GlyphIcon(kind, tint, Modifier.size(icon)) }
+    ) { GlyphIcon(kind, tint, Modifier.size(icon * scale)) }
 }
 
 // ---------------------------------------------------------------------- 容器
@@ -276,13 +301,9 @@ fun AssistCard(
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    var m = modifier.fillMaxWidth().clip(Ui.CardShape)
-    if (onClick != null) m = m.clickable(onClick = onClick)
-    Column(
-        m.background(container).border(1.dp, borderColor, Ui.CardShape)
-            .latticeCorners().padding(padding),
-        content = content,
-    )
+    val base = modifier.fillMaxWidth().glass(tint = container, rim = borderColor)
+    val panel = if (onClick == null) base else base.clickable(role = Role.Button, onClick = onClick)
+    Column(panel.padding(padding), content = content)
 }
 
 /** 卡片内的细分隔线。 */
@@ -414,27 +435,30 @@ fun ActionButton(
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(if (pressed) 0.97f else 1f,
         if (pressed) tween(100) else spring(dampingRatio = 0.6f, stiffness = 550f), label = "buttonPress")
-    val text: @Composable () -> Unit = {
-        SpringFeedback(label) {
-            Text(label, fontSize = 20.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center,
-                modifier = Modifier.graphicsLayer { scaleX = scale; scaleY = scale })
-        }
+    val shape = RoundedCornerShape(22.dp)
+    val shades = when {
+        !enabled -> listOf(Color(0xFFE0EDF3), Color(0xFFD5E4EC))
+        outlined -> listOf(Color.White.copy(alpha = 0.92f), Ui.Card.copy(alpha = 0.74f))
+        danger -> listOf(Color(0xFFC33844), Ui.Red)
+        else -> listOf(Color(0xFF137F97), Ui.Primary, Ui.PrimaryDark)
     }
-    if (outlined) OutlinedButton(onClick, modifier.heightIn(min = 56.dp), enabled = enabled,
-        shape = Ui.ChipShape, interactionSource = interaction,
-        colors = ButtonDefaults.outlinedButtonColors(
-            containerColor = Ui.OxbloodDeep.copy(alpha = 0.72f),
-            contentColor = Ui.Rice,
-            disabledContainerColor = Ui.OxbloodDeep.copy(alpha = 0.45f),
-            disabledContentColor = Ui.TextTertiary,
-        )) { text() }
-    else Button(onClick, modifier.heightIn(min = 56.dp), enabled = enabled,
-        shape = Ui.ChipShape, interactionSource = interaction,
-        colors = ButtonDefaults.buttonColors(
-            containerColor = if (danger) Ui.Red else Ui.PrimaryDark,
-            disabledContainerColor = Ui.Card,
-            disabledContentColor = Ui.TextTertiary,
-        )) { text() }
+    val foreground = when {
+        !enabled -> Ui.TextTertiary
+        outlined -> if (danger) Ui.Red else Ui.PrimaryDark
+        else -> Color.White
+    }
+    val edge = if (outlined && enabled) foreground.copy(alpha = 0.5f) else Color.White.copy(alpha = 0.55f)
+    Box(modifier.clip(shape)
+        .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
+        .graphicsLayer { scaleX = scale; scaleY = scale }
+        .background(Brush.linearGradient(shades), shape)
+        .border(1.dp, Brush.verticalGradient(listOf(edge, edge.copy(alpha = 0.22f), edge)), shape)
+        .heightIn(min = if (LocalLargeMode.current) 68.dp else 58.dp)
+        .padding(horizontal = 16.dp, vertical = 12.dp), contentAlignment = Alignment.Center) {
+        Text(label, fontSize = 19.sp, lineHeight = 1.35.em, color = foreground,
+            fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center,
+            style = androidx.compose.ui.text.TextStyle(lineBreak = LineBreak.Heading))
+    }
 }
 
 @Composable
@@ -452,21 +476,27 @@ fun StatusCard(status: AssistanceStatus, modifier: Modifier = Modifier) {
         StatusTone.Attention -> Ui.AmberBg
         StatusTone.Waiting -> Ui.Card
     }) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            SpringFeedback(status.tone) {
-                GlyphBadge(when (status.tone) {
-                    StatusTone.Ready -> Glyph.Check
-                    StatusTone.Waiting -> Glyph.AssistLink
-                    StatusTone.Attention -> Glyph.Help
-                    StatusTone.Sharing -> Glyph.Phone
-                }, tint, box = 40.dp, icon = 24.dp)
-            }
-            Column(Modifier.weight(1f)) {
-                Text(status.title, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = tint,
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-                AnimatedContent(status.detail, label = "statusDetail") { detail ->
-                    if (detail.isNotBlank()) Text(detail, fontSize = 16.sp, lineHeight = 24.sp, color = Ui.TextPrimary,
-                        modifier = Modifier.padding(top = 4.dp))
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val badgeSpace = if (LocalLargeMode.current) 62.dp else 52.dp
+            val titleWidth = with(LocalDensity.current) { 20.sp.toDp() * status.title.length.coerceAtMost(6) }
+            val showBadge = maxWidth >= titleWidth + badgeSpace
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (showBadge) SpringFeedback(status.tone) {
+                    GlyphBadge(when (status.tone) {
+                        StatusTone.Ready -> Glyph.Check
+                        StatusTone.Waiting -> Glyph.AssistLink
+                        StatusTone.Attention -> Glyph.Help
+                        StatusTone.Sharing -> Glyph.Phone
+                    }, tint, box = 40.dp, icon = 24.dp)
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(status.title, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = tint,
+                        style = androidx.compose.ui.text.TextStyle(lineBreak = LineBreak.Heading),
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                    AnimatedContent(status.detail, label = "statusDetail") { detail ->
+                        if (detail.isNotBlank()) Text(detail, fontSize = 16.sp, lineHeight = 24.sp, color = Ui.TextPrimary,
+                            modifier = Modifier.padding(top = 4.dp))
+                    }
                 }
             }
         }
@@ -475,6 +505,7 @@ fun StatusCard(status: AssistanceStatus, modifier: Modifier = Modifier) {
 
 @Composable
 fun SetupSteps(controller: Boolean, paired: Boolean, notifications: Boolean = false, overlay: Boolean = false, ready: Boolean = false) {
+    val large = LocalLargeMode.current
     val labels = if (controller) listOf("输入配对码", "配对成功", "开启通知", "准备完成")
         else listOf("配对家人", "开启通知", "开启悬浮窗", "准备完成")
     val done = if (controller) when { !paired -> 0; !notifications -> 2; !ready -> 3; else -> 4 }
@@ -487,8 +518,8 @@ fun SetupSteps(controller: Boolean, paired: Boolean, notifications: Boolean = fa
                 val completed = index < done
                 val tint by animateColorAsState(if (completed) Ui.GreenText else if (index == done) Ui.PrimaryDark else Ui.TextSecondary, label = "stepColor")
                 SpringFeedback(completed) {
-                    Box(Modifier.size(28.dp).clip(CircleShape).background(tint.copy(alpha = 0.12f)), contentAlignment = Alignment.Center) {
-                        if (completed) GlyphIcon(Glyph.Check, tint, Modifier.size(18.dp))
+                    Box(Modifier.size(if (large) 36.dp else 28.dp).clip(CircleShape).background(tint.copy(alpha = 0.12f)), contentAlignment = Alignment.Center) {
+                        if (completed) GlyphIcon(Glyph.Check, tint, Modifier.size(if (large) 24.dp else 18.dp))
                         else if (index == done) Box(Modifier.size(10.dp).clip(CircleShape).background(tint))
                         else Box(Modifier.size(8.dp).border(1.5.dp, tint, CircleShape))
                     }
@@ -521,11 +552,28 @@ fun CopyDoneButton(label: String, enabled: Boolean = true, copy: () -> Unit) {
 
 @Composable
 fun ReceiveControl(checked: Boolean, onChange: (Boolean) -> Unit) {
-    AssistCard {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("接收协助", fontSize = 20.sp, color = Ui.TextPrimary, modifier = Modifier.weight(1f))
-            Switch(checked, onChange, modifier = Modifier.semantics { stateDescription = if (checked) "接收已开启" else "接收已关闭" },
-                thumbContent = { SpringFeedback(checked) { GlyphIcon(if (checked) Glyph.Check else Glyph.Cross, Ui.TextPrimary, Modifier.size(16.dp)) } })
+    AssistCard(padding = 0.dp) {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val em = with(LocalDensity.current) { 19.sp.toDp() }
+            val labelWidth = maxWidth - 36.dp - 52.dp - 12.dp // 两边留白、开关、间隔
+            val bellSpace = if (LocalLargeMode.current) 57.dp else 48.dp
+            val showBell = labelWidth >= bellSpace + em * 4
+            Row(Modifier.fillMaxWidth().toggleable(checked, role = Role.Switch, onValueChange = onChange)
+                .semantics { stateDescription = if (checked) "接收已开启" else "接收已关闭" }
+                .heightIn(min = if (LocalLargeMode.current) 80.dp else 68.dp)
+                .padding(horizontal = 18.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (showBell) GlyphBadge(Glyph.Bell, Ui.Primary, box = 36.dp, icon = 22.dp)
+                // 窄屏保留完整语义标签，按“接收 / 协助”分行，避免单个字落在下一行。
+                Box(Modifier.weight(1f)) {
+                    Text("接收协助", fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = Ui.TextPrimary,
+                        modifier = if (labelWidth < em * 4) Modifier.width(em * 2.2f) else Modifier)
+                }
+                Switch(checked, onCheckedChange = null, thumbContent = {
+                    GlyphIcon(if (checked) Glyph.Check else Glyph.Cross,
+                        if (checked) Ui.Primary else Color.White, Modifier.size(16.dp))
+                })
+            }
         }
     }
 }
@@ -534,16 +582,17 @@ fun ReceiveControl(checked: Boolean, onChange: (Boolean) -> Unit) {
 fun ExpandableSection(title: String, summary: String, content: @Composable () -> Unit) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     val angle by animateFloatAsState(if (expanded) 90f else 0f, spring(dampingRatio = 0.65f), label = "expandArrow")
-    Column {
-        TextButton(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        TextButton(onClick = { expanded = !expanded }, shape = Ui.ChipShape,
+            modifier = Modifier.fillMaxWidth().glass(Ui.ChipShape).heightIn(min = if (LocalLargeMode.current) 72.dp else 60.dp)
             .semantics { stateDescription = if (expanded) "已展开" else "已收起" }) {
             Column(Modifier.weight(1f)) {
-                Text(title, fontSize = 20.sp, color = Ui.TextPrimary, fontWeight = FontWeight.Bold)
+                Text(title, fontSize = 18.sp, color = Ui.TextPrimary, fontWeight = FontWeight.SemiBold)
                 if (summary.isNotBlank()) Text(summary, fontSize = 14.sp, color = Ui.TextSecondary)
             }
             GlyphIcon(Glyph.Chevron, Ui.PrimaryDark, Modifier.size(22.dp).graphicsLayer { rotationZ = angle })
         }
-        AnimatedVisibility(expanded) { Column { content() } }
+        AnimatedVisibility(expanded) { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { content() } }
     }
 }
 
@@ -605,14 +654,14 @@ fun NoticeBar(
     onAction: (() -> Unit)? = null,
 ) {
     val bg = when (tone) {
-        Tone.Info -> Ui.Secondary.copy(alpha = 0.08f)
+        Tone.Info -> Ui.PrimaryBg
         Tone.Warn -> Ui.AmberBg
         Tone.Danger -> Ui.RedBg
         Tone.Ok -> Ui.GreenBg
     }
     val fg = when (tone) {
         Tone.Info -> Ui.Secondary
-        Tone.Warn -> Ui.GoldLite
+        Tone.Warn -> Ui.Amber
         Tone.Danger -> Ui.Red
         Tone.Ok -> Ui.Green
     }
@@ -627,7 +676,7 @@ fun NoticeBar(
         Text(text, fontSize = 14.sp, color = fg, lineHeight = 19.sp, modifier = Modifier.weight(1f))
         if (action != null && onAction != null) {
             Spacer(Modifier.width(10.dp))
-            TextButton(onAction, Modifier.heightIn(min = 48.dp)) {
+            TextButton(onAction, Modifier.heightIn(min = touchSize)) {
                 Text(action, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = fg)
             }
         }
@@ -649,7 +698,7 @@ fun Bullet(text: String, tint: Color = Ui.Primary, color: Color = Ui.TextPrimary
 fun NumberedStep(no: Int, text: String, modifier: Modifier = Modifier) {
     Row(modifier, verticalAlignment = Alignment.Top) {
         Box(
-            Modifier.size(22.dp).clip(CircleShape).background(Ui.PrimaryBg),
+            Modifier.size(with(LocalDensity.current) { 24.sp.toDp() }).clip(CircleShape).background(Ui.PrimaryBg),
             contentAlignment = Alignment.Center,
         ) {
             Text("$no", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Ui.Primary)
@@ -676,7 +725,7 @@ fun AssistSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = state,
-        containerColor = Ui.Bg,
+        containerColor = Ui.Card,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
     ) {
         Column(
@@ -686,7 +735,7 @@ fun AssistSheet(
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(title, fontSize = 19.sp, fontWeight = FontWeight.Bold, color = Ui.TextPrimary)
+            Text(title, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Ui.TextPrimary)
             content()
         }
     }

@@ -27,9 +27,10 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.util.DisplayMetrics
 import android.view.Gravity
-import android.view.View
+import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.view.WindowManager
-import android.widget.TextView
+import android.widget.Button
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.createBitmap
@@ -50,11 +51,14 @@ import com.lcw.assist.util.AppLog
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.util.zip.CRC32
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 /**
@@ -77,7 +81,7 @@ class CaptureService : Service() {
     private var reader: ImageReader? = null
     private var display: VirtualDisplay? = null
     private var overlay: InkOverlayView? = null
-    private var endBtn: View? = null
+    private var endBtn: EndButton? = null
     private var scope: CoroutineScope? = null
     private var bitmap: Bitmap? = null
     private var compactPixels: ByteArray? = null
@@ -177,6 +181,12 @@ class CaptureService : Service() {
         super.onConfigurationChanged(newConfig)
         if (newConfig.orientation == lastOrientation || stopping) return
         lastOrientation = newConfig.orientation
+        // 竖屏拖动过的高度可能超出横屏，旋转后回到右侧中点。
+        endBtn?.let { button ->
+            val lp = button.layoutParams as WindowManager.LayoutParams
+            lp.y = 0
+            getSystemService(WindowManager::class.java).updateViewLayout(button, lp)
+        }
         // API 34+ 正常由 onCapturedContentResize 通知尺寸；部分 ROM 只回调方向变化，这里延后一拍兜底核对。
         main.postDelayed({
             if (!stopping) {
@@ -267,6 +277,7 @@ class CaptureService : Service() {
 
         val s = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         scope = s
+        s.launch { AssistLink.prefs.largeMode.collect { large -> endBtn?.applyEndButtonSize(large) } }
         s.launch { AssistLink.annotations.collect { state -> overlay?.show(state) } }
         s.launch {
             AssistLink.quality.collect { t ->
@@ -620,29 +631,82 @@ class CaptureService : Service() {
         wm.addView(v, lp)
         overlay = v
 
-        // 结束按钮：贴在右边缘、略高于中线，尽量不挡内容
-        val size = (48 * resources.displayMetrics.density).toInt()
-        val btn = TextView(this).apply {
+        // 轻点立即结束，沿右侧上下拖动可以让开其他应用的按钮。
+        val btn = EndButton().apply {
+            stateListAnimator = null
+            minWidth = 0
+            minHeight = 0
             text = "结束"
             contentDescription = "结束协助"
-            textSize = 14f
+            applyEndButtonSize(AssistLink.prefs.largeMode.value)
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
             background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(0xEBB42318.toInt())
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 64 * resources.displayMetrics.density
+                setColor(0xFFB32636.toInt())
+                setStroke(resources.displayMetrics.density.toInt(), Color.WHITE)
             }
-            setOnClickListener { stopCapture(Proto.R_USER) }
         }
         val blp = WindowManager.LayoutParams(
-            size, size, type, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT
+            WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
+            type, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
             x = (6 * resources.displayMetrics.density).toInt()
-            y = -(60 * resources.displayMetrics.density).toInt()
+        }
+        btn.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
+            if (view.isAttachedToWindow) endInset.value = view.width + blp.x
         }
         wm.addView(btn, blp)
         endBtn = btn
+    }
+
+    private inner class EndButton : Button(this@CaptureService) {
+        private val slop = ViewConfiguration.get(context).scaledTouchSlop * 2
+        private var downX = 0f
+        private var downY = 0f
+        private var startY = 0
+        private var dragging = false
+
+        override fun performClick(): Boolean {
+            super.performClick()
+            stopCapture(Proto.R_USER)
+            return true
+        }
+
+        // 给手指轻微抖动留余量。拖动、取消和多点触摸都不触发结束。
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            val lp = layoutParams as WindowManager.LayoutParams
+            val dy = event.rawY - downY
+            if (abs(dy) > slop || abs(event.rawX - downX) > slop) dragging = true
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.rawX
+                    downY = event.rawY
+                    startY = lp.y
+                    dragging = false
+                }
+                MotionEvent.ACTION_MOVE -> if (dragging && event.pointerCount == 1 && isAttachedToWindow) {
+                    val limit = ((resources.displayMetrics.heightPixels - height) / 2 - lp.x).coerceAtLeast(0)
+                    lp.y = (startY + dy.roundToInt()).coerceIn(-limit, limit)
+                    getSystemService(WindowManager::class.java).updateViewLayout(this, lp)
+                }
+                MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> dragging = true
+                MotionEvent.ACTION_UP -> if (!dragging) performClick()
+            }
+            return true
+        }
+    }
+
+    private fun EndButton.applyEndButtonSize(large: Boolean) {
+        val density = resources.displayMetrics.density
+        val inset = (9 * density).toInt()
+        minimumWidth = ((if (large) 62 else 50) * density).toInt()
+        minimumHeight = minimumWidth
+        setPadding(inset, inset / 2, inset, inset / 2)
+        textSize = if (large) 20f else 16f
+        isSingleLine = true
     }
 
     private fun removeOverlay() {
@@ -651,6 +715,7 @@ class CaptureService : Service() {
         endBtn?.let { runCatching { wm.removeView(it) } }
         overlay = null
         endBtn = null
+        endInset.value = 0
     }
 
     // ------------------------------------------------------------------ 停止
@@ -686,6 +751,8 @@ class CaptureService : Service() {
 
     companion object {
         private var instance = java.lang.ref.WeakReference<CaptureService>(null)
+        private val endInset = MutableStateFlow(0)
+        internal val endButtonInsetPx = endInset.asStateFlow()
         val active: Boolean get() = instance.get()?.let { it.projection != null && !it.stopping } == true
         fun stopNow(reason: String) { instance.get()?.stopCapture(reason) }
 

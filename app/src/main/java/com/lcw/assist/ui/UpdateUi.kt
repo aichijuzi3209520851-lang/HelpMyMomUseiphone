@@ -29,12 +29,6 @@ import androidx.core.net.toUri
 import com.lcw.assist.BuildConfig
 import com.lcw.assist.session.AssistLink
 import com.lcw.assist.session.Session
-import com.lcw.assist.ui.ActionButton
-import com.lcw.assist.ui.AssistCard
-import com.lcw.assist.ui.AssistDialog
-import com.lcw.assist.ui.NoticeBar
-import com.lcw.assist.ui.Tone
-import com.lcw.assist.ui.Ui
 import com.lcw.assist.update.AppUpdates
 import com.lcw.assist.update.UpdateManager
 import com.lcw.assist.update.UpdateState
@@ -75,6 +69,7 @@ internal fun AppUpdateCard(manager: UpdateManager = AppUpdates.manager) {
             UpdateState.Checking -> ActionButton("正在检查…", {}, Modifier.fillMaxWidth(), enabled = false, outlined = true)
             UpdateState.Current -> {
                 NoticeBar("已是最新版本", tone = Tone.Ok)
+                Spacer(Modifier.height(10.dp))
                 ActionButton("检查更新", { manager.check() }, Modifier.fillMaxWidth(), outlined = true)
             }
             is UpdateState.Available -> {
@@ -87,14 +82,17 @@ internal fun AppUpdateCard(manager: UpdateManager = AppUpdates.manager) {
                 val fraction = (current.bytes.toFloat() / current.release.size).coerceIn(0f, 1f)
                 LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
                 Text("下载中 ${(fraction * 100).toInt()}%", fontSize = 16.sp, color = Ui.TextSecondary)
+                Spacer(Modifier.height(10.dp))
                 ActionButton("取消下载", { manager.cancel() }, Modifier.fillMaxWidth(), outlined = true)
             }
             is UpdateState.Ready -> {
                 NoticeBar("v${current.release.name} 已下载并校验", tone = Tone.Ok)
+                Spacer(Modifier.height(10.dp))
                 ActionButton("安装更新", { install() }, Modifier.fillMaxWidth(), enabled = idle)
             }
             is UpdateState.Failed -> {
                 NoticeBar(current.message, tone = Tone.Danger)
+                Spacer(Modifier.height(10.dp))
                 ActionButton(if (current.retry == null) "重新检查" else "重新下载", {
                     if (current.retry == null) manager.check() else manager.download()
                 }, Modifier.fillMaxWidth(), enabled = current.retry == null || idle, outlined = true)

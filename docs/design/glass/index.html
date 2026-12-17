@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>晴湾 · 标准与大字实屏对照</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:linear-gradient(154deg,#f7fcff 5%,#e4f4fb 72%,#e9f8f5);min-height:100vh;color:#102f44;font:17px/1.55 system-ui,"Microsoft YaHei",sans-serif}
+main{max-width:1140px;margin:auto;padding:clamp(16px,3vw,40px)}
+header{display:flex;align-items:center;justify-content:space-between;gap:2em}
+h1{font-size:clamp(24px,3.5vw,37px);margin:6px 0;line-height:1.3}
+p{margin:6px 0;color:#365368}
+header strong{color:#086883;font-size:15px;letter-spacing:.08em}
+header img{width:clamp(150px,21vw,222px);mask-image:radial-gradient(ellipse,#000 46%,transparent 71%)}
+nav{display:flex;flex-wrap:wrap;gap:8px;margin:20px 0 10px}
+button{border:1px solid #abc9d6;color:#045571;background:#ffffffb8;border-radius:17px;min-height:48px;padding:.55rem 1.15rem;font:inherit;cursor:pointer}
+button:hover{background:white;border-color:#086883}
+button[aria-pressed=true]{background:#086883;color:white;border-color:#086883}
+:focus-visible{outline:3px solid #81430e;outline-offset:4px}
+#views{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(18px,5vw,60px);max-width:840px;margin:0 auto;text-align:center}
+figure{margin:0}figcaption{font-weight:650;padding:14px 0 10px;font-size:1.1rem}
+figure a{display:inline-block;border-radius:24px}
+figure img{display:block;max-width:100%;width:auto;max-height:max(580px,68vh);margin:auto;border-radius:24px;box-shadow:0 10px 36px #1744661c,0 0 0 2px white}
+footer{color:#466075;font-size:.9rem;margin-top:22px}
+@media(max-width:610px){header img{display:none}#views{grid-template-columns:1fr}button{padding-inline:14px}figure img{max-height:none;width:100%;max-width:390px}}
+</style>
+<main>
+<header>
+<div>
+<strong>远程协助　/　v2.2.0</strong>
+<h1>晴湾 · 两种模式实屏对照</h1>
+<p>选一个场景，比较同一台手机上的文字、图标和操作区域。点截图可看大图。</p>
+</div>
+<img alt="" src="../../../app/src/main/res/drawable-nodpi/glass_birds.webp">
+</header>
+<nav aria-label="切换场景"></nav>
+<p id="note" aria-live="polite"></p>
+<section id="views" aria-label="实际截图"></section>
+<footer>截图来自 Android 测试设备。姓名、设备尾号与配对信息均为测试数据，标注页以浅色测试帧展示操作。设置中显示的本地测试地址无需在手机上填写。</footer>
+</main>
+<script>
+const scenes = [
+  ["首页","点右上角的「大字」放大，再点「标准」恢复。两台手机可以独立选择。","home","home-large"],
+  ["欢迎","第一次打开应用就能选字号，按需展开帮助。","welcome","welcome-large"],
+  ["身份","同一个应用同时提供「帮助家人」和「请家人帮忙」。","roles","roles-large"],
+  ["配对","输入区是连在一起的六格数字。中途切换字号，已经输入的数字仍会保留。","claim","claim-large"],
+  ["设置","带勾的是当前模式，关闭应用后记住本机选择。","settings","settings-large"],
+  ["接收","先核对姓名和尾号。默认只看屏与标注，代操作需另行允许。","receiver-large","incoming-large","等待 · 大字模式","收到请求 · 大字模式"],
+  ["标注","画笔、撤销和更多工具始终可达。有标记时，左向回弯箭头可撤销最后一笔。","ink","ink-large"],
+  ["撤销","同一次测试中点按左向回弯箭头，笔迹消失，撤销按钮恢复禁用。","ink-large","undone-large","画完一笔","撤销之后"],
+  ["结束浮钮","轻点红色「结束」立即停止共享。按钮挡住其他应用时，上下拖动可以让开。右图中共享和标注仍在进行。","float-large","float-moved","大字模式 · 共享中","拖动后 · 共享继续"],
+  ["窄屏","320 dp 宽，系统字号 1.5 倍，同时选择大字模式。主要信息排在装饰之前。","narrow-role","narrow-incoming","选择身份","核对请求"],
+  ["横屏","短横屏移到右侧的工具减少对视频高度的占用。","wide-request","wide-tools","收到请求","标注工具"]
+]
+const nav=document.querySelector("nav"),views=document.querySelector("#views")
+function show(index){
+  const scene=scenes[index]
+  nav.querySelectorAll("button").forEach((button,i)=>button.setAttribute("aria-pressed",String(i===index)))
+  document.querySelector("#note").textContent=scene[1]
+  views.replaceChildren()
+  for(let i=0;i<2;i++){
+    const fig=document.createElement("figure"),label=document.createElement("figcaption"),link=document.createElement("a"),image=new Image()
+    label.textContent=scene[4+i]||["标准模式","大字模式"][i]
+    link.href=image.src=scene[2+i]+".webp"
+    image.alt=scene[0]+" · "+label.textContent
+    link.append(image); fig.append(label,link);views.append(fig)
+  }
+}
+scenes.forEach(([title],index)=>{
+  const button=document.createElement("button")
+  button.textContent=title;button.onclick=()=>show(index);nav.append(button)
+})
+show(0)
+</script>
+</html>

@@ -3,8 +3,6 @@ package com.lcw.assist.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,8 +17,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -40,11 +38,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -67,8 +61,6 @@ import com.lcw.assist.ui.ReceiveControl
 import com.lcw.assist.ui.SectionHeader
 import com.lcw.assist.ui.SettingRow
 import com.lcw.assist.ui.Tone
-import com.lcw.assist.ui.ToolIcon
-import com.lcw.assist.ui.ToolKind
 import com.lcw.assist.ui.Ui
 import com.lcw.assist.util.AppLog
 import com.lcw.assist.util.diagnostics
@@ -81,7 +73,7 @@ import kotlinx.coroutines.launch
  * 全部收到这里，首页只留一个「设置」入口。
  */
 @Composable
-fun SettingsScreen(onBack: () -> Unit, onReplayGuide: () -> Unit) {
+fun SettingsScreen(onBack: () -> Unit, updateFirst: Boolean = false, onReplayGuide: () -> Unit) {
     val ctx = LocalContext.current
     val connected by AssistLink.connected.collectAsState()
     val paired by AssistLink.paired.collectAsState()
@@ -110,26 +102,30 @@ fun SettingsScreen(onBack: () -> Unit, onReplayGuide: () -> Unit) {
         Modifier
             .fillMaxSize()
             .statusBarsPadding()
-            .navigationBarsPadding()
+            .navigationBarsPadding(),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        SettingsTopBar(onBack)
+        Box(Modifier.widthIn(max = 620.dp)) { AssistBar("设置", onBack = onBack, showMode = false) }
 
         Column(
             Modifier
+                .widthIn(max = 620.dp)
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
                 .imePadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            if (updateFirst) AppUpdateCard()
+            AssistCard { ModeSelector() }
             if (!paired) NoticeBar("尚未配对", action = "去配对", onAction = onBack)
             else if (!connected) NoticeBar("本机尚未连接", tone = Tone.Warn, action = "重连", onAction = { AssistLink.reconnect() })
             operationError?.let { NoticeBar(it, tone = Tone.Danger) }
 
             AssistCard {
-                Text("本机名称", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Ui.TextPrimary)
-                Text("对方会在配对请求、家人列表和协助通知里看到这个名称；最多 ${Config.MAX_DEVICE_NAME_LENGTH} 个字符。",
-                    fontSize = 16.sp, color = Ui.TextSecondary)
+                SectionTitle("本机名称")
+                Text("家人会在请求、列表和通知里看到，最多 ${Config.MAX_DEVICE_NAME_LENGTH} 个字符。", fontSize = 15.sp,
+                    color = Ui.TextSecondary, modifier = Modifier.padding(top = 4.dp))
                 Spacer(Modifier.height(10.dp))
                 OutlinedTextField(
                     value = deviceName,
@@ -139,6 +135,7 @@ fun SettingsScreen(onBack: () -> Unit, onReplayGuide: () -> Unit) {
                         nameSaved = false
                     },
                     label = { Text("例如：妈妈的手机") },
+                    shape = RoundedCornerShape(16.dp),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -159,9 +156,13 @@ fun SettingsScreen(onBack: () -> Unit, onReplayGuide: () -> Unit) {
             }
 
             key(serverAddress) { ServerConnectionTest(paired) }
+            if (!updateFirst) AppUpdateCard()
+
+            SectionHeader("画面与连接", Modifier.padding(top = 8.dp))
             var lowLatency by remember { mutableStateOf(AssistLink.prefs.videoLegacy) }
             AssistCard {
-                Text("视频通道", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Ui.TextPrimary)
+                SectionTitle("视频通道")
+                Spacer(Modifier.height(6.dp))
                 Text(if (lowLatency) "兼容模式使用 JPEG，目标 8–15 帧/秒。经服务器中转，服务器可读取共享内容。"
                     else "WebRTC 端到端加密。自动画质根据接收情况调整，最高长边 1920 像素、目标 30 帧/秒。协助中可在“画质与工具”里手动选档。",
                     fontSize = 16.sp, color = Ui.TextSecondary)
@@ -169,11 +170,12 @@ fun SettingsScreen(onBack: () -> Unit, onReplayGuide: () -> Unit) {
                 ActionButton(if (lowLatency) "切换到 WebRTC" else "切换到低延迟兼容", {
                     lowLatency = !lowLatency
                     AssistLink.prefs.videoLegacy = lowLatency
-                }, Modifier.fillMaxWidth())
+                }, Modifier.fillMaxWidth(), outlined = true)
             }
             var onlyRelay by remember { mutableStateOf(AssistLink.prefs.relayOnly) }
             AssistCard {
-                Text("WebRTC 连接方式", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Ui.TextPrimary)
+                SectionTitle("WebRTC 连接方式")
+                Spacer(Modifier.height(6.dp))
                 Text(if (onlyRelay) "仅在 WebRTC 通道生效：只走加密中继，对方看不到你的网络地址，可能增加延迟。"
                     else "仅在 WebRTC 通道生效：优先直连，失败时尝试加密中继。直连会向对方和 Cloudflare 探测服务暴露网络地址。",
                     fontSize = 16.sp, color = Ui.TextSecondary)
@@ -182,16 +184,14 @@ fun SettingsScreen(onBack: () -> Unit, onReplayGuide: () -> Unit) {
                 ActionButton(if (onlyRelay) "下次优先直连" else "下次仅用中继", {
                     onlyRelay = !onlyRelay
                     AssistLink.prefs.relayOnly = onlyRelay
-                }, Modifier.fillMaxWidth())
+                }, Modifier.fillMaxWidth(), outlined = true)
             }
-            AppUpdateCard()
-
-            SectionHeader("日常设置")
+            SectionHeader("日常设置", Modifier.padding(top = 8.dp))
             if (AssistLink.isHelpee && paired) {
                 val receiving by AssistLink.receiveEnabled.collectAsState()
                 ReceiveControl(receiving) { AssistLink.setReceiving(it) }
             }
-            AssistCard(padding = 6.dp) {
+            AssistCard(padding = 14.dp) {
                 SettingRow(
                     glyph = Glyph.Person,
                     title = "当前身份",
@@ -202,17 +202,13 @@ fun SettingsScreen(onBack: () -> Unit, onReplayGuide: () -> Unit) {
                     } + if (paired) " · 解除配对后可改" else " · 返回首页选择",
                     tint = Ui.Secondary,
                 )
-
-            }
-
-            AssistCard(padding = 6.dp) {
+                HSplit()
                 SettingRow(
                     glyph = Glyph.Help,
                     title = "使用帮助",
                     tint = Ui.Primary,
                     onClick = onReplayGuide,
                 )
-
             }
 
             ExpandableSection("电池与后台", "") {
@@ -242,6 +238,7 @@ fun SettingsScreen(onBack: () -> Unit, onReplayGuide: () -> Unit) {
                 Text("已配对时须先解除配对才能更换服务器。连接受内置证书与公钥固定约束，不能直接连接任意自建服务器。", fontSize = 14.sp, color = Ui.TextSecondary)
                 ServerEditor { serverAddress = "${AssistLink.prefs.host}:${AssistLink.prefs.port}" }
                 if (paired) ActionButton(if (unpairing) "正在解除配对…" else "解除配对", { confirmUnpair = true }, Modifier.fillMaxWidth(), enabled = !unpairing, outlined = true)
+                Spacer(Modifier.height(12.dp))
                 ActionButton("清空本机数据", { confirmClear = true }, Modifier.fillMaxWidth(), enabled = !unpairing, danger = true)
             }
             ExpandableSection("关于", "v" + BuildConfig.VERSION_NAME) {
@@ -253,8 +250,8 @@ fun SettingsScreen(onBack: () -> Unit, onReplayGuide: () -> Unit) {
                         color = Ui.TextPrimary,
                     )
                     Spacer(Modifier.height(8.dp))
-                    Bullet("共享画面与标注通过加密连接经中转服务器传输")
-                    Bullet("服务端不存储画面和笔迹；本机会保存有界诊断日志")
+                    Bullet("默认用 WebRTC 传输画面，可直连或使用加密中继。兼容模式下中转服务器可以读取画面。")
+                    Bullet("服务端不存储画面和笔迹。本机会保存有限的诊断日志。")
                     Bullet("常驻服务仅用于保持与对方的连接")
                     Spacer(Modifier.height(10.dp))
                     Text(
@@ -282,7 +279,7 @@ fun SettingsScreen(onBack: () -> Unit, onReplayGuide: () -> Unit) {
     if (confirmClear) {
         AssistDialog(
             title = "清空本机数据？",
-            text = "角色、配对关系、服务器地址都会被清除，等于回到刚装好的状态。",
+            text = "角色、配对关系、服务器地址和显示偏好都会被清除，等于回到刚装好的状态。",
             confirm = if (unpairing) "正在解除配对…" else "清空",
             danger = true,
             onConfirm = {
@@ -290,32 +287,6 @@ fun SettingsScreen(onBack: () -> Unit, onReplayGuide: () -> Unit) {
                 AssistLink.reset { confirmClear = false; onBack() }
             },
             onDismiss = { confirmClear = false },
-        )
-    }
-}
-
-@Composable
-private fun SettingsTopBar(onBack: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            Modifier
-                .size(48.dp)
-                .clip(CircleShape)
-                .clickable(onClick = onBack)
-                .semantics { contentDescription = "返回" },
-            contentAlignment = Alignment.Center,
-        ) {
-            // 用回退箭头（指向左），不要用 Chevron（指向右，看着像前进）
-            ToolIcon(ToolKind.Back, Ui.TextPrimary, Modifier.size(20.dp))
-        }
-        Text(
-            "设置",
-            fontSize = 19.sp,
-            fontWeight = FontWeight.Bold,
-            color = Ui.TextPrimary,
         )
     }
 }

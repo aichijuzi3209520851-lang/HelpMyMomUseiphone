@@ -493,7 +493,7 @@ object AssistLink {
     @Volatile private var useRtc = false
     internal val sharingNotice: String
         get() = when {
-            !useRtc -> "低延迟兼容通道：中转服务器可以读取共享内容。可在设置切换为 WebRTC 直连。"
+            !useRtc -> "兼容模式下中转服务器可读取画面。可在设置中改用 WebRTC。"
             relayOnly -> "本次只用加密中继，对方看不到你的网络地址。"
             else -> "优先加密直连，对方可见网络地址。可在设置中选择仅用中继。"
         }

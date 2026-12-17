@@ -12,14 +12,17 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -28,6 +31,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -45,6 +52,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -57,8 +65,11 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -68,11 +79,12 @@ import com.lcw.assist.session.RtcEngine
 import com.lcw.assist.session.Session
 import com.lcw.assist.ui.AssistDialog
 import com.lcw.assist.ui.AssistTheme
-import com.lcw.assist.ui.FestiveBackdropKind
+import com.lcw.assist.ui.LocalLargeMode
 import com.lcw.assist.ui.PriorityToolbar
 import com.lcw.assist.ui.ToolOptions
 import com.lcw.assist.ui.Ui
 import com.lcw.assist.ui.ViewModeButton
+import com.lcw.assist.ui.touchSize
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -91,7 +103,7 @@ class AssistActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
-        setContent { AssistTheme(FestiveBackdropKind.Stage) { LiveScreen { finish() } } }
+        setContent { AssistTheme(stage = true) { LiveScreen { finish() } } }
     }
 
     override fun onStart() {
@@ -182,136 +194,129 @@ fun LiveScreen(onEnd: () -> Unit) {
     val readyToDraw = visible && !recovering && session == Session.LIVE && imageSize != null && meta != null && meta!!.h > 0 &&
         abs(imageSize.first.toFloat() / imageSize.second - meta!!.w.toFloat() / meta!!.h) < 0.03f
     Column(Modifier.fillMaxSize().systemBarsPadding()) {
-        Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(when { recovering -> "画面已暂停，正在重连"; session == Session.PAUSED -> "对方共享已暂停"; imageSize == null -> route.ifEmpty { "等待画面" }; rtc != null -> if (operating) "$route · 操作" else "$route · 标注"; age > 450 -> "网络较慢"; operating -> "兼容模式 · 操作"; else -> "兼容模式 · 标注" }, color = Color.White, fontSize = 16.sp)
-            }
-            if (allowed) androidx.compose.material3.TextButton({ operating = !operating }) {
-                Text(if (operating) "切到标注" else "切到操作", color = Color.White)
-            } else androidx.compose.material3.TextButton({ showControlHelp = true }, Modifier.heightIn(min = 48.dp)) {
-                Text("仅标注", color = Color(0xFFFFD28A), fontSize = 14.sp)
-            }
-            ViewModeButton(full) { full = !full }
-            androidx.compose.material3.TextButton({ showEnd = true }, Modifier.heightIn(min = 48.dp).semantics { contentDescription = "结束协助" }) {
-                Text("结束", color = Color(0xFFFFB4A9), fontSize = 20.sp)
-            }
+        val status = when {
+            recovering -> "画面已暂停，正在重连"
+            session == Session.PAUSED -> "对方共享已暂停"
+            imageSize == null -> route.ifEmpty { "等待画面" }
+            rtc != null -> if (operating) "$route · 操作" else "$route · 标注"
+            age > 450 -> "网络较慢"
+            operating -> "兼容模式 · 操作"
+            else -> "兼容模式 · 标注"
         }
-        val bmp = bitmap
-        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-            if (imageSize == null) Text(if (session == Session.PAUSED) "等待对方解锁后继续共享" else "正在接通画面…", color = Color.White, fontSize = 18.sp)
-            else {
-                val ratio = imageSize.first.toFloat() / imageSize.second
-                val w = min(constraints.maxWidth.toFloat(), constraints.maxHeight * ratio)
-                val h = w / ratio
-                val density = LocalDensity.current
-                val m = meta
-                val canDraw = readyToDraw && !showTools && !showEnd
-                Box(Modifier.size(with(density) { w.toDp() }, with(density) { h.toDp() })
-                    .pointerInput(operating, tool, color, canDraw, m?.rev, w, h, full) {
-                        if (!canDraw) return@pointerInput
-                        awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false)
-                            fun norm(p: Offset) = Offset((p.x / size.width).coerceIn(0f, 1f), (p.y / size.height).coerceIn(0f, 1f))
-                            val start = norm(down.position)
-                            if (operating) {
-                                var dragging = false
-                                var lastSent = 0L
-                                var end = start
+        LiveBar(status, operating, allowed, full,
+            changeMode = { if (allowed) operating = !operating else showControlHelp = true },
+            changeView = { full = !full }, end = { showEnd = true })
+        LiveWorkspace(full, viewport = {
+            val bmp = bitmap
+            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                if (imageSize == null) Text(if (session == Session.PAUSED) "等待对方解锁后继续共享" else "正在接通画面…", color = Color.White, fontSize = 18.sp)
+                else {
+                    val ratio = imageSize.first.toFloat() / imageSize.second
+                    val w = min(constraints.maxWidth.toFloat(), constraints.maxHeight * ratio)
+                    val h = w / ratio
+                    val density = LocalDensity.current
+                    val m = meta
+                    val canDraw = readyToDraw && !showTools && !showEnd
+                    Box(Modifier.size(with(density) { w.toDp() }, with(density) { h.toDp() })
+                        .pointerInput(operating, tool, color, canDraw, m?.rev, w, h, full) {
+                            if (!canDraw) return@pointerInput
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                fun norm(p: Offset) = Offset((p.x / size.width).coerceIn(0f, 1f), (p.y / size.height).coerceIn(0f, 1f))
+                                val start = norm(down.position)
+                                if (operating) {
+                                    var dragging = false
+                                    var lastSent = 0L
+                                    var end = start
+                                    try {
+                                        while (true) {
+                                            val change = awaitPointerEvent().changes.singleOrNull() ?: break
+                                            if (change.id != down.id) break
+                                            change.consume()
+                                            val moved = (change.position - down.position).getDistance() >= viewConfiguration.touchSlop
+                                            end = if (dragging || moved) norm(change.position) else start
+                                            if (!change.pressed) {
+                                                if (!dragging) AssistLink.gesture("touch", start.x, start.y, end.x, end.y, change.uptimeMillis - down.uptimeMillis)
+                                                break
+                                            }
+                                            if (AssistLink.canDrag && (dragging || moved) && change.uptimeMillis - lastSent >= 35) {
+                                                AssistLink.gesture(if (dragging) "dragMove" else "dragStart", start.x, start.y, end.x, end.y)
+                                                lastSent = change.uptimeMillis
+                                                dragging = true
+                                            }
+                                        }
+                                    } finally {
+                                        if (dragging) AssistLink.gesture("dragEnd", endX = end.x, endY = end.y)
+                                    }
+                                    return@awaitEachGesture
+                                }
+                                var lastPoint = start
+                                val id = AssistLink.newStroke()
+                                val revision = m?.rev
+                                val pending = mutableListOf(start)
+                                var seq = 0
+                                var last = SystemClock.elapsedRealtime()
+                                fun flush(final: Boolean) {
+                                    if (revision != AssistLink.meta.value?.rev || AssistLink.recovering.value) return
+                                    val pts = if (tool == AssistLink.TOOL_PEN) pending.toList() else listOf(start, lastPoint)
+                                    AssistLink.sendStroke(id, seq++, tool, color, pts.flatMap { listOf(it.x, it.y) }.toFloatArray(), final)
+                                    pending.clear()
+                                }
+                                flush(false)
                                 try {
-                                    while (true) {
-                                        val change = awaitPointerEvent().changes.singleOrNull() ?: break
-                                        if (change.id != down.id) break
-                                        change.consume()
-                                        val moved = (change.position - down.position).getDistance() >= viewConfiguration.touchSlop
-                                        end = if (dragging || moved) norm(change.position) else start
-                                        if (!change.pressed) {
-                                            if (!dragging) AssistLink.gesture("touch", start.x, start.y, end.x, end.y, change.uptimeMillis - down.uptimeMillis)
-                                            break
+                                    var pressed = true
+                                    while (pressed) {
+                                        val ev = awaitPointerEvent()
+                                        val change = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                        val point = norm(change.position)
+                                        if (hypot(point.x - lastPoint.x, point.y - lastPoint.y) > 0.004f) {
+                                            lastPoint = point
+                                            if (tool == AssistLink.TOOL_PEN) pending.add(point)
                                         }
-                                        if (AssistLink.canDrag && (dragging || moved) && change.uptimeMillis - lastSent >= 35) {
-                                            AssistLink.gesture(if (dragging) "dragMove" else "dragStart", start.x, start.y, end.x, end.y)
-                                            lastSent = change.uptimeMillis
-                                            dragging = true
-                                        }
+                                        val t = SystemClock.elapsedRealtime()
+                                        if (t - last >= 33 || pending.size >= 512) { last = t; flush(false); AssistLink.sendPtr(point.x, point.y, true) }
+                                        change.consume(); pressed = change.pressed
                                     }
-                                } finally {
-                                    if (dragging) AssistLink.gesture("dragEnd", endX = end.x, endY = end.y)
-                                }
-                                return@awaitEachGesture
+                                } finally { flush(true); AssistLink.sendPtr(lastPoint.x, lastPoint.y, false) }
                             }
-                            var lastPoint = start
-                            val id = AssistLink.newStroke()
-                            val revision = m?.rev
-                            val pending = mutableListOf(start)
-                            var seq = 0
-                            var last = SystemClock.elapsedRealtime()
-                            fun flush(final: Boolean) {
-                                if (revision != AssistLink.meta.value?.rev || AssistLink.recovering.value) return
-                                val pts = if (tool == AssistLink.TOOL_PEN) pending.toList() else listOf(start, lastPoint)
-                                AssistLink.sendStroke(id, seq++, tool, color, pts.flatMap { listOf(it.x, it.y) }.toFloatArray(), final)
-                                pending.clear()
-                            }
-                            flush(false)
-                            try {
-                                var pressed = true
-                                while (pressed) {
-                                    val ev = awaitPointerEvent()
-                                    val change = ev.changes.firstOrNull { it.id == down.id } ?: break
-                                    val point = norm(change.position)
-                                    if (hypot(point.x - lastPoint.x, point.y - lastPoint.y) > 0.004f) {
-                                        lastPoint = point
-                                        if (tool == AssistLink.TOOL_PEN) pending.add(point)
+                        }) {
+                        val stream = rtc
+                        if (stream != null) androidx.compose.runtime.key(stream) {
+                            androidx.compose.ui.viewinterop.AndroidView(
+                                factory = { context ->
+                                    org.webrtc.SurfaceViewRenderer(context).apply {
+                                        init(RtcEngine.egl.eglBaseContext, null)
+                                        stream.sink = this
                                     }
-                                    val t = SystemClock.elapsedRealtime()
-                                    if (t - last >= 33 || pending.size >= 512) { last = t; flush(false); AssistLink.sendPtr(point.x, point.y, true) }
-                                    change.consume(); pressed = change.pressed
+                                },
+                                modifier = Modifier.fillMaxSize().semantics { contentDescription = "对方屏幕" },
+                                onRelease = { view ->
+                                    if (stream.sink === view) stream.sink = null
+                                    view.release()
                                 }
-                            } finally { flush(true); AssistLink.sendPtr(lastPoint.x, lastPoint.y, false) }
+                            )
+                        } else if (bmp != null) Image(bmp.asImageBitmap(), "对方屏幕", Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
+                        AnnotationLayer(visible, Modifier.fillMaxSize())
+                        if (!readyToDraw) Box(Modifier.fillMaxSize().background(Color(0x55000000)), contentAlignment = Alignment.Center) {
+                            Text(if (recovering) "画面已暂停，正在重连" else "等待共享画面就绪", color = Color.White, fontSize = 18.sp)
                         }
-                    }) {
-                    val stream = rtc
-                    if (stream != null) androidx.compose.runtime.key(stream) {
-                        androidx.compose.ui.viewinterop.AndroidView(
-                            factory = { context ->
-                                org.webrtc.SurfaceViewRenderer(context).apply {
-                                    init(RtcEngine.egl.eglBaseContext, null)
-                                    stream.sink = this
-                                }
-                            },
-                            modifier = Modifier.fillMaxSize().semantics { contentDescription = "对方屏幕" },
-                            onRelease = { view ->
-                                if (stream.sink === view) stream.sink = null
-                                view.release()
-                            }
-                        )
-                    } else if (bmp != null) Image(bmp.asImageBitmap(), "对方屏幕", Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
-                    AnnotationLayer(visible, Modifier.fillMaxSize())
-                    if (!readyToDraw) Box(Modifier.fillMaxSize().background(Color(0x55000000)), contentAlignment = Alignment.Center) {
-                        Text(if (recovering) "画面已暂停，正在重连" else "等待共享画面就绪", color = Color.White, fontSize = 18.sp)
                     }
                 }
             }
-        }
-        if (operating) Column(Modifier.fillMaxWidth()) {
-            Text("代操作模式：点击或滑动对方屏幕；下方可返回上一级或回桌面", color = Color(0xFFD9C49A), fontSize = 12.sp,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                RemoteNavigation("back", "返回", readyToDraw)
-                androidx.compose.material3.TextButton({ showTools = true }) {
-                    Text("画质与工具", color = Color(0xFF8CE9C1))
-                }
-                RemoteNavigation("home", "桌面", readyToDraw)
+        }, controls = { side ->
+            if (operating) {
+                RemoteControls(side, readyToDraw) { showTools = true }
+            } else Column(Modifier.fillMaxWidth().background(Ui.Dock).padding(8.dp)) {
+                PriorityToolbar(tool, persist, readyToDraw && !showEnd, hasStrokes,
+                    onTool = { tool = it },
+                    onUndo = { AssistLink.annotations.value.strokes.lastOrNull()?.let { AssistLink.sendUndo(it.id) } },
+                    onClear = { AssistLink.sendClear() }, onMore = { showTools = true }, side = side)
             }
-        } else if (!full) Column(Modifier.fillMaxWidth().padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            PriorityToolbar(tool, persist, readyToDraw && !showEnd, hasStrokes,
-                onTool = { tool = it },
-                onUndo = { AssistLink.annotations.value.strokes.lastOrNull()?.let { AssistLink.sendUndo(it.id) } },
-                onClear = { AssistLink.sendClear() }, onMore = { showTools = true })
-        }
+        })
     }
     if (showTools && visible) {
         ModalBottomSheet(onDismissRequest = { showTools = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Ui.Bg) {
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Ui.Card) {
             ToolOptions(tool, color, persist, quality, auto, readyToDraw,
                 if (rtc != null) "$route\n$stats" else "兼容模式\n网络往返 ${rtt}ms\n画面传输 ${age}ms\n解码 ${decodeMs}ms" +
                     if (captureInfo.isEmpty()) "" else "\n采集：${captureInfo}",
@@ -449,35 +454,132 @@ private fun DrawScope.drawStroke(s: LocalStroke, now: Long, persist: Boolean) {
     }
 }
 
+/** 始终保留同一个视频视图。横屏时利用画面侧面的空间，切换全屏不会重新绑定解码器。 */
 @Composable
-private fun RemoteNavigation(action: String, label: String, enabled: Boolean) {
-    val tint = if (enabled) Color.White else Color.Gray
+private fun LiveWorkspace(full: Boolean, viewport: @Composable ColumnScope.() -> Unit,
+    controls: @Composable (Boolean) -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val side = maxWidth >= 520.dp && maxHeight < 400.dp && maxWidth > maxHeight * 1.5f
+        val railWidth = (maxWidth * 0.28f).coerceIn(174.dp, 212.dp)
+        Row(Modifier.fillMaxSize()) {
+            Column(Modifier.weight(1f).fillMaxHeight()) {
+                viewport()
+                if (!full && !side) controls(false)
+            }
+            if (!full && side) {
+                Column(Modifier.width(railWidth).fillMaxHeight().background(Ui.Dock)
+                    .verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally) { controls(true) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RemoteControls(side: Boolean, ready: Boolean, onTools: () -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth().background(Ui.Dock)) {
+        val compact = !side && with(LocalDensity.current) { 17.sp.toDp() } * 10 + 128.dp > maxWidth
+        @Composable
+        fun keys() {
+            RemoteNavigation("back", "返回", ready, compact)
+            androidx.compose.material3.TextButton(onTools,
+                Modifier.heightIn(min = touchSize).semantics { contentDescription = "画质与工具" }) {
+                Text(if (compact) "工具" else "画质与工具", color = Color(0xFFA5EEFB), fontWeight = FontWeight.Bold)
+            }
+            RemoteNavigation("home", "桌面", ready, compact)
+        }
+        if (side) Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+            keys()
+        } else Column {
+            if (!compact) Text("可在画面上点击、滑动。下方按键控制对方手机。", color = Color(0xFFD4E8F6),
+                fontSize = 14.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically) { keys() }
+        }
+    }
+}
+
+@Composable
+private fun LiveBar(status: String, operating: Boolean, allowed: Boolean, full: Boolean,
+    changeMode: () -> Unit, changeView: () -> Unit, end: () -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth().background(Ui.Dock).padding(horizontal = 10.dp, vertical = 5.dp)) {
+        val charWidth = with(LocalDensity.current) { 16.sp.toDp() }
+        val stacked = maxWidth < charWidth * 15 + touchSize + 68.dp
+        val mode = when {
+            !allowed -> "仅标注"
+            operating -> "切到标注"
+            else -> "切到操作"
+        }
+        @Composable
+        fun actions() {
+            val short = charWidth * 6 + touchSize + 64.dp > maxWidth
+            Box(Modifier.clip(CircleShape).background(Ui.DockChip)
+                .clickable(role = Role.Button, onClick = changeMode).heightIn(min = touchSize)
+                .padding(horizontal = if (short) 8.dp else 14.dp)
+                .semantics { contentDescription = mode }, contentAlignment = Alignment.Center) {
+                Text(if (short && allowed) mode.takeLast(2) else mode, color = Color(0xFFBDEFF9),
+                    fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+            }
+            ViewModeButton(full, changeView)
+            Box(Modifier.clip(CircleShape).background(Ui.Red)
+                .clickable(role = Role.Button, onClick = end)
+                .semantics { contentDescription = "结束协助" }
+                .widthIn(min = touchSize).heightIn(min = touchSize)
+                .padding(horizontal = if (short) 8.dp else 16.dp), contentAlignment = Alignment.Center) {
+                Text("结束", fontWeight = FontWeight.Bold, color = Color.White, fontSize = if (short) 16.sp else 18.sp)
+            }
+        }
+        Column {
+            if (stacked) Text(status, color = Color.White, fontSize = 15.sp, textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+                if (!stacked) Text(status, color = Color.White, fontSize = 16.sp, modifier = Modifier.weight(1f).padding(start = 6.dp))
+                actions()
+            }
+        }
+    }
+}
+
+@Composable
+private fun RemoteNavigation(action: String, label: String, enabled: Boolean, compact: Boolean) {
+    val tint = if (enabled) Color.White else Color(0xFFABC1D2)
     androidx.compose.material3.TextButton(
         onClick = { AssistLink.gesture(action) },
         enabled = enabled,
-        modifier = Modifier.semantics { contentDescription = if (action == "back") "返回上一级" else "返回桌面" },
+        modifier = Modifier.heightIn(min = touchSize).widthIn(min = touchSize)
+            .semantics { contentDescription = if (action == "back") "返回上一级" else "返回桌面" },
     ) {
-        Canvas(Modifier.size(20.dp)) {
-            val w = size.width
-            val outline = Path().apply {
-                if (action == "back") {
-                    moveTo(w * .68f, w * .12f)
-                    lineTo(w * .28f, w * .5f)
-                    lineTo(w * .68f, w * .88f)
-                } else {
-                    moveTo(w * .08f, w * .45f)
-                    lineTo(w * .5f, w * .1f)
-                    lineTo(w * .92f, w * .45f)
-                    lineTo(w * .84f, w * .45f)
-                    lineTo(w * .84f, w * .9f)
-                    lineTo(w * .16f, w * .9f)
-                    lineTo(w * .16f, w * .45f)
-                    close()
+        @Composable
+        fun symbol() {
+            Canvas(Modifier.size(if (LocalLargeMode.current) 30.dp else 22.dp)) {
+                val w = size.width
+                val outline = Path().apply {
+                    if (action == "back") {
+                        moveTo(w * .68f, w * .12f)
+                        lineTo(w * .28f, w * .5f)
+                        lineTo(w * .68f, w * .88f)
+                    } else {
+                        moveTo(w * .08f, w * .45f)
+                        lineTo(w * .5f, w * .1f)
+                        lineTo(w * .92f, w * .45f)
+                        lineTo(w * .84f, w * .45f)
+                        lineTo(w * .84f, w * .9f)
+                        lineTo(w * .16f, w * .9f)
+                        lineTo(w * .16f, w * .45f)
+                        close()
+                    }
                 }
+                drawPath(outline, tint, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
             }
-            drawPath(outline, tint, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
         }
-        Spacer(Modifier.width(6.dp))
-        Text(label, color = tint, fontSize = 18.sp)
+        if (compact) Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            symbol()
+            Text(label, color = tint, fontSize = 15.sp)
+        } else {
+            symbol()
+            Spacer(Modifier.width(6.dp))
+            Text(label, color = tint, fontSize = 18.sp)
+        }
     }
 }

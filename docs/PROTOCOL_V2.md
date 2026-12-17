@@ -1,12 +1,18 @@
 # 中转协议 2
 
-本轮保留 SQLite 表、令牌与 12 字节视频头。服务端同时支持协议 1、2；Android v1.4 声明 2，发现对端不是 2 时不发起共享。版本是连接属性，不写入设备表。
+Android v2.2.0 声明协议 2，仅与同一协议的对端共享。服务端兼容协议 1、2，协议版本只记录在连接上。
+
+## 传输选择
+
+- 双端通过 `req` 和 `accept` 协商 `rtc` 与 `relayOnly`。默认 WebRTC 通过 `rtc` 消息交换签名协商信息，媒体走加密直连或 TURN 中继。标注、画质与授权操作走加密数据通道，详见[视频与性能策略](GUIDE.md#protocol)。
+- JPEG 兼容模式显式设置 `legacy`，使用独立的视频 WebSocket 和 12 字节视频头。该模式下中转服务可以读取画面。
+- 两种通道都需要本人完成系统投屏授权。代操作还需当次单独同意，收回操作权限后仍可仅看屏和标注。
 
 ## 连接与身份
 
-继续使用原 HTTPS/WSS 路径与 Bearer 令牌。`/assist/ws?ch=ctl` 处理文本，`/assist/ws?ch=video&sid=<正整数>` 处理视频。请求头 `X-Assist-Protocol: 2`；省略为协议 1。视频协议 2 必须带合法 sid，范围为 1..Long.MAX_VALUE。
+继续使用原 HTTPS/WSS 路径与 Bearer 令牌。`/assist/ws?ch=ctl` 处理信令文本，JPEG 兼容路径的 `/assist/ws?ch=video&sid=<正整数>` 处理视频。请求头 `X-Assist-Protocol: 2`；省略为协议 1。视频协议 2 必须带合法 sid，范围为 1..Long.MAX_VALUE。
 
-欢迎消息的 `self.role` 是令牌对应的权威身份；`self.protocol`、`peer.protocol` 和 presence.protocol 用于兼容判断。离线或旧连接按协议 1 处理。v1.4 不用已有令牌直接切换角色。
+欢迎消息的 `self.role` 是令牌对应的权威身份；`self.protocol`、`peer.protocol` 和 presence.protocol 用于兼容判断。离线或旧连接按协议 1 处理。不能用已有令牌直接切换角色。
 
 ```json
 {"t":"welcome","self":{"role":"controller","protocol":2},"peer":{"name":"Phone","online":true,"protocol":2},"srv":1234567890}
@@ -36,7 +42,7 @@
 
 结束原因保留 user、peer、declined、denied、locked、error 等旧值；新增 request_timeout、consent_timeout、recovery_timeout、resume_expired、permission_lost、service_error、system_stop、incompatible、busy。locked/system_stop 使用 ENDED 表示暂停；END 始终表示终止，即使其 reason 为 locked。
 
-## 视频隔离与尺寸同步
+## JPEG 兼容通道的帧格式与尺寸同步
 
 二进制格式不变，大端序：
 
@@ -62,7 +68,7 @@ tool 保留 pen/circle/arrow/tap，tap 的界面名称为“指示点”。pts �
 
 双方最多 100 笔、每笔 1024 点；超过点数按距离压缩并保留端点，超过笔数淘汰最旧已完成笔迹。已完成笔迹关闭常驻后从当前时刻按 3 秒过期。清除、撤销、结束、恢复、尺寸变更都会清指针。标记不追踪屏幕上的对象。
 
-## 中转边界与清理
+## WebSocket 中转边界与清理
 
 - 控制消息最大 64 KiB，视频最大 2 MiB；不再无限接收。
 - 控制通道丢弃二进制，视频通道丢弃文本；视频仅 helpee 可发送。

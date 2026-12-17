@@ -1,10 +1,12 @@
 # App 在线更新
 
-当前发布版本 **v2.1.0 / versionCode 16**，2026-12-16。更新文件存放在既有服务器，源码继续保存在 GitHub。
+当前发布版本 **v2.2.0 / versionCode 17**，2026-12-17。更新文件存放在既有服务器。
+
+[返回首页](../README.md) · [实屏图册](design/glass/README.md) · [发布验证](#v220-发布验证) · [开源协议](../LICENSE)
 
 ## 手机使用方法
 
-1. v1.4.1 及更早版本没有更新功能，先手动覆盖安装一次 `assist-v2.1.0-release.apk`，不要卸载旧 App。
+1. v1.4.1 及更早版本没有更新功能，先手动覆盖安装一次 `assist-v2.2.0-release.apk`，不要卸载旧 App。
 2. 两种身份都可打开「设置 → 应用更新」。启动 App、当前没有协助时也会自动检查版本；自动检查在同一进程内最多每 6 小时一次，重新启动进程后可再次检查。
 3. 发现新版会显示版本和更新内容。点击「下载更新」开始下载，页面显示百分比，可以取消、重试。不会自动下载 APK，使用移动网络会产生流量。
 4. 校验通过后点击「安装更新」。Android 8 及以上首次可能要求允许本应用「安装未知应用」，返回后进入系统安装确认。不同厂商系统可能还有额外确认。
@@ -41,7 +43,8 @@
 ├── assist-v2.0.3-release.apk
 ├── assist-v2.0.4-release.apk
 ├── assist-v2.0.5-release.apk
-└── assist-v2.1.0-release.apk
+├── assist-v2.1.0-release.apk
+└── assist-v2.2.0-release.apk
 ```
 
 Nginx `location ^~ /assist/updates/` 直接读取该目录，关闭目录列表、发送 `Cache-Control: no-cache`。它优先于 `/assist` 中转反代，不需要 Python 接口、鉴权令牌或数据库迁移。目录 755、公开文件 644；禁止放置密钥、配置、数据库和测试画面。
@@ -50,12 +53,12 @@ Nginx `location ^~ /assist/updates/` 直接读取该目录，关闭目录列表�
 
 ```json
 {
-  "versionCode": 16,
-  "versionName": "2.1.0",
-  "apk": "assist-v2.1.0-release.apk",
-  "sha256": "9d9f40e918b906d26fce8d0f408e44e9b7aa9794de83edd76f58206cd910199d",
-  "size": 31411625,
-  "notes": "建议两台手机都升级。默认改用端到端加密的 WebRTC，优先直连，直连会向对方和探测服务显示网络地址，可在设置里选仅用中继。已手动选择 JPEG 兼容模式的帮助方，请在设置 → 视频通道切到 WebRTC。均衡和高清目标 30 帧/秒，高清长边最高 1920 像素。自动画质根据缓冲、解码和丢帧情况换档，停滚后补送文字细节。实际效果取决于设备和网络，可在画质与工具中选档并查看实际分辨率和帧率。",
+  "versionCode": 17,
+  "versionName": "2.2.0",
+  "apk": "assist-v2.2.0-release.apk",
+  "sha256": "81a17efca947075eda299e02a18632758654e6e9d245393dac0ecce965dbb6ba",
+  "size": 31333780,
+  "notes": "全新「晴湾」界面。右上角点「大字」可放大文字、图标和按钮，点「标准」切回。两台手机可分别选择。收到请求时「暂不接受」保持可见，短横屏看屏时工具移至右侧。撤销箭头已重绘，点一次撤销最后一笔。红色「结束」按钮可上下拖动，轻点立即结束。升级保留配对和视频设置，屏幕共享和代操作仍需逐次同意。",
   "minSdk": 24
 }
 ```
@@ -73,13 +76,15 @@ Nginx `location ^~ /assist/updates/` 直接读取该目录，关闭目录列表�
 5. 用内置证书校验 HTTPS 请求，检查清单及完整 APK 摘要；用旧版 App 走完整在线安装，并检查配对数据保留、服务健康和原有协助流程。
 6. 按发布顺序保留最新和上一版两份正式 APK。公网校验和旧版更新验证成功后，确认清单、上一份回滚清单均未引用待删除文件，再按完整文件名清理更旧的 APK 和暂存副本。不清理签名、数据库和配置备份。
 
+对外分发时，核对发布版本与[构建配置](../app/build.gradle.kts)一致，保留完整的 [GPL 第 3 版](../LICENSE) 及适用的第三方许可声明，按协议提供相应源代码。同步更新首页、实屏图册、使用指南和本页的实际验证记录。
+
 PowerShell 生成清单的示例（先把变量改为本次构建的版本）：
 
 ```powershell
-$apk = Get-Item ./assist-v2.1.0-release.apk
+$apk = Get-Item ./assist-v2.2.0-release.apk
 $manifest = [ordered]@{
-    versionCode = 16
-    versionName = '2.1.0'
+    versionCode = 17
+    versionName = '2.2.0'
     apk = $apk.Name
     sha256 = (Get-FileHash -LiteralPath $apk.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
     size = $apk.Length
@@ -97,7 +102,7 @@ $manifest = [ordered]@{
 curl --fail --cacert /etc/nginx/ssl/assist.crt \
   https://8.130.152.212/assist/updates/latest.json
 curl --fail --cacert /etc/nginx/ssl/assist.crt \
-  https://8.130.152.212/assist/updates/assist-v2.1.0-release.apk | sha256sum
+  https://8.130.152.212/assist/updates/assist-v2.2.0-release.apk | sha256sum
 curl --fail --cacert /etc/nginx/ssl/assist.crt \
   https://8.130.152.212/assist/health
 ```
@@ -113,9 +118,38 @@ curl --fail --cacert /etc/nginx/ssl/assist.crt \
 - 无法安装：结束协助，允许该来源安装，确认系统存储空间与厂商安装提示；取消后可重新点击安装。
 - 如需撤销首次 Nginx 改动，恢复 `/opt/assist/backups/20261212-ota/assist.conf`，`nginx -t` 后 reload。无需恢复数据库、证书或重启中转。
 
+## v2.2.0 发布验证
+
+2026-12-17 发布「晴湾」。[v2.2.0 对应源码](https://github.com/aichijuzi3209520851-lang/HelpMyMomUseiphone/tree/v2.2.0) · [GPL-3.0-only](../LICENSE)
+
+包名 `com.lcw.assist`，versionCode 17，minSdk 24，targetSdk 37。沿用原正式签名，APK v2 验签通过。两张原创背景在正式包内与源文件逐字节一致。
+
+| 文件或证书 | 大小 | SHA-256 |
+| --- | ---: | --- |
+| `assist-v2.2.0-release.apk` | 31,333,780 字节 | `81a17efca947075eda299e02a18632758654e6e9d245393dac0ecce965dbb6ba` |
+| `latest.json` | 652 字节 | `308a149b8312bee8ffe2edd68718552d65fd862be65aa75269c32665e1d46909` |
+| 证书 | — | `083b376a5a1dd5d854a885910dd77a3d17d22e5207a0e045ce6740a6bec19eec` |
+
+**构建和测试**
+
+- Debug、AndroidTest 和 Release 构建成功。32 项 JVM 单测通过。lintDebug 为 0 错误、7 警告，lintRelease 为 0 错误、3 警告。警告涉及电池优化权限、重复的版本判断和依赖管理。
+- API 34 常规回归报告 59 项，其中 57 项在该轮执行，另两项需要系统授权，已分别运行通过。实际确认系统投屏后测试 10 次旋转、三档画质、上下拖动和轻点停止。另一次在模拟器上逐次授权后，通过滑动和点按打开时钟。结束后核对投屏和测试无障碍服务均已关闭。
+- 800 × 1100 dp 平板、640 × 320 dp 横屏、320 × 620 dp 窄屏、360 × 760 dp 手机分别使用 1.15、1.5、1.5、2 倍系统字号，每组 15 项均通过。另在 320 dp 宽、2 倍字号下测试共享和结束浮钮。工具栏组件覆盖 18 种宽度、字号和显示模式组合，24 dp 与 30 dp 撤销箭头均检查了两翼、横线和回弯末端。
+- 最低支持的 API 24 在 1.5 倍系统字号下用正式包通过 7 项界面流程，在 2 倍字号下用调试包通过 14 项流程和组件测试。像素取样使用 API 26 及以上的接口，API 24 通过笔迹、点击和截图检查撤销。
+- 开发期间在 API 37 通过 WebRTC 直连、强制中继与同一模拟器两端的逐笔撤销测试，在 API 34 通过系统投屏的 WebRTC 三档切换。高清档以源屏幕实际长边为上限。API 34 有一轮因模拟器掉线中断，重跑通过。模拟数据和单机端点不能用于评估双真机的画质或延迟。
+
+**发布与覆盖升级**
+
+1. 备份 v2.1.0 清单至 `/opt/assist/backups/ota-20261217-v220/latest.json`，其 SHA-256 为 `40fda48ba25751b0a2249335cff9d26274d40571b93dcf7168f640753d01242f`。在服务器上通过 HTTPS 读回完整 APK，与上传文件逐字节比对。
+2. 本机首次公网下载在 300 秒时超时。分段下载核对完整后，网络恢复，单连接重试成功。切换清单前后各完整下载一次，均为 HTTP 200，大小、摘要与上表一致。清单在同目录原子替换，公网清单与本地一致。发布前后健康检查通过，中转未重启。
+3. API 34 的旧版正式包 v2.1.0（16）自动发现新版，应用内下载并校验，通过 Android 系统确认覆盖安装。系统报告 v2.2.0（17），已安装 APK 摘要与上表一致。帮助方身份、虚拟家人、设备标识、配对凭据、JPEG 偏好和仅中继选项均保留，无活动投屏。首次升级使用标准模式。切换为大字并重启后保留，设置可切回标准并显示「已是最新版本」。
+4. 升级后的正式包通过 7 项界面流程，并单独复测标准模式下的标注。两种模式均核对了绘制后启用撤销、一次只发送对应笔迹的撤销消息、最后一笔撤销后禁用，以及打开工具面板、切换画质和全屏。
+
+[设计和实屏对照](../DESIGN.md)记录界面细节。[双真机验收表](REAL_DEVICE_ACCEPTANCE.md)保留了真实跨网协助、厂商权限、强光环境、TalkBack 及家人独立使用的待测项。
+
 ## v2.1.0 发布验证
 
-2026-12-16 发布。原正式签名证书 SHA-256 `083b376a5a1dd5d854a885910dd77a3d17d22e5207a0e045ce6740a6bec19eec`，包名 `com.lcw.assist`，versionCode 16，minSdk 24，targetSdk 37。APK 长度和摘要见上方清单。JVM 单测 32 项通过，lintDebug 为 0 错误、10 警告，assembleRelease 通过。
+2026-12-16 发布。原正式签名证书 SHA-256 `083b376a5a1dd5d854a885910dd77a3d17d22e5207a0e045ce6740a6bec19eec`，包名 `com.lcw.assist`，versionCode 16，minSdk 24，targetSdk 37。APK 为 31,411,625 字节，SHA-256 为 `9d9f40e918b906d26fce8d0f408e44e9b7aa9794de83edd76f58206cd910199d`。JVM 单测 32 项通过，lintDebug 为 0 错误、10 警告，assembleRelease 通过。
 
 在 API 37 只读模拟器中，8 项协助流程测试和强制加密中继测试通过。直连测试在同一模拟器中使用两个 WebRTC 端点，发送合成滚动文字，每档 5 秒。首次压力测试结束时原生信令线程崩溃一次，调整断开轨道、关闭连接和释放通道的顺序后，连续三轮完成。尚未确认崩溃根因。以下是每档结束时最近一次接收端统计，括号中为抖动缓冲时间。部分测试与构建同时运行。
 
