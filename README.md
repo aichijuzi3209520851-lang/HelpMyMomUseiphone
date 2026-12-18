@@ -4,11 +4,15 @@
 </picture>
 
 <p align="center">
-  <strong>Android 7.0+</strong> &nbsp;·&nbsp; <a href="docs/APP_UPDATES.md"><strong>v2.2.0</strong></a> &nbsp;·&nbsp; <a href="LICENSE">GPL-3.0-only</a>
+  <strong>Android 7.0+</strong> &nbsp;·&nbsp; <a href="docs/APP_UPDATES.md"><strong>v2.2.0</strong></a> &nbsp;·&nbsp; <a href="LICENSE">仅限非商业使用 · 二创须署名</a>
 </p>
 <p align="center">
   <a href="docs/使用指南.txt">双机上手</a>　/　<a href="docs/design/glass/README.md">实屏图册</a>　/　<a href="docs/GUIDE.md">开发手册</a>
 </p>
+
+**原作者 [爱吃橘子（LiangChengwei）](mailto:3209520851@qq.com)** · [软件许可证](LICENSE) · [隐私政策（审阅稿）](PRIVACY.md) · [服务协议与反诈骗规则（审阅稿）](TERMS.md)
+
+> **请勿向陌生人提供配对码。** 遇到退款、取消扣费、要求转账或索要验证码的“客服”，立即拒绝共享。已经共享时，轻点红色「结束」。隐私申请与投诉请发邮件至 [3209520851@qq.com](mailto:3209520851@qq.com)，请勿在公开议题中提交个人信息。
 
 ## 「我该点哪里？」
 
@@ -69,10 +73,14 @@ bash gradlew :app:assembleDebug :app:testDebugUnitTest
 | 使用与排障 | [双机指南](docs/使用指南.txt) · [权限配置](docs/GUIDE.md#permissions) · [常见问题](docs/GUIDE.md#troubleshooting) |
 | 客户端 | [架构与目录](docs/GUIDE.md#architecture) · [状态机](HANDOVER.md) · [构建与签名](docs/GUIDE.md#android-build) |
 | 服务端 | [协议与通道](docs/PROTOCOL_V2.md) · [本地测试](docs/GUIDE.md#server-development) · [部署与回滚](docs/DEPLOYMENT.md) |
-| 版本跟踪 | [v2.2.0 源码](https://github.com/aichijuzi3209520851-lang/HelpMyMomUseiphone/tree/v2.2.0) · [应用内发布记录](docs/APP_UPDATES.md) · [main 最新提交](https://github.com/aichijuzi3209520851-lang/HelpMyMomUseiphone/commits/main/) |
+| 版本跟踪 | [v2.2.0 源码](https://github.com/aichijuzi3209520851-lang/HelpMyMomUsephone/tree/v2.2.0) · [应用内发布记录](docs/APP_UPDATES.md) · [main 最新提交](https://github.com/aichijuzi3209520851-lang/HelpMyMomUsephone/commits/main/) |
 
-## 开源协议与免责声明
+## 作品许可与署名
 
-Copyright © 2026 LiangChengwei。除另有标注的第三方内容外，本项目采用 [GNU GPL 第 3 版](LICENSE)（`GPL-3.0-only`）。分发受该协议覆盖的修改版时，须遵守同一协议。分发二进制时，须按协议提供相应源代码。第三方组件保留各自许可。
+Copyright © 2026 LiangChengwei（爱吃橘子）。自仓库首次发布[《远程协助》非商业使用与署名许可证 1.0](LICENSE) 起，原作者有权授权的原创部分按该许可提供。源码公开可查，**仅限非商业用途，禁止诈骗、监控和越权操作**。不得用于收费代装、商业客服、付费代操作、广告引流、转售或其他经营活动。
 
-请仅在设备使用者知情同意的范围内提供协助。本软件按现状提供，在适用法律允许的范围内不作担保。使用前请阅读[免责声明与隐私提示](DISCLAIMER.md)。
+二次创作必须保留 **原作者：爱吃橘子** 以及项目来源和版权声明。提供修改版须说明修改方、修改日期、主要变化和非官方身份。界面版本须在「关于」或「法律声明」页易于查看。请遵循[完整许可及署名格式](LICENSE)，署名不授予商用权。
+
+**历史版本的许可不变。** 已按 [GPL-3.0-only](docs/licenses/GPL-3.0-only.txt) 发布的副本（包括 v2.2.0、v2.3.0）仍适用原许可。新条款不追溯限制历史授权。第三方内容适用各自许可。请以实际取得的代码提交或发行包随附文件为准，不能仅凭版本号判断。
+
+使用前请阅读[风险提示](DISCLAIMER.md)。隐私政策和服务协议目前供审阅，尚未接入 APP，也不视为用户已接受。软件许可证的适用时间以许可证第一条为准。

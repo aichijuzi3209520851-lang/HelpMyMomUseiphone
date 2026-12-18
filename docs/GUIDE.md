@@ -333,7 +333,7 @@ Nginx 终止 TLS，aiohttp 负责鉴权、配对和转发。业务会话状态�
 │   ├── VALIDATION_V1_4.md                # 实测证据、失败及待验收场景
 │   └── DEPLOYMENT.md                    # 发布、升级、回滚步骤
 ├── DESIGN.md                            # 双模式设计规范
-├── LICENSE                              # GPL-3.0-only
+├── LICENSE                              # 非商业使用与署名许可证
 ├── HANDOVER.md                          # 工程交接与状态转移
 └── gradle/                              # 版本目录、Wrapper 与 JVM 配置
 ```
@@ -438,8 +438,8 @@ WebRTC 会话只从加密数据通道接收授权、标注、画质设置及手�
 ### 克隆与配置
 
 ```powershell
-git clone --branch main https://github.com/aichijuzi3209520851-lang/HelpMyMomUseiphone.git
-Set-Location HelpMyMomUseiphone
+git clone --branch main https://github.com/aichijuzi3209520851-lang/HelpMyMomUsephone.git
+Set-Location HelpMyMomUsephone
 ```
 
 Android Studio 打开工程根目录，安装 SDK 37，配置 Gradle JVM，并完成同步。`local.properties` 由本机 IDE 管理，不进入仓库；Android SDK 路径和 `JAVA_HOME` 应指向自己的安装目录。
@@ -735,7 +735,17 @@ $adb="$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"
 
 开发改动应围绕明确问题，小步提交；涉及状态、授权、连接、窗口或服务资源时补充对应生命周期验证。不要用整体关闭 Lint、修改权限保护、降低验收目标来制造通过结果。
 
-本项目采用 [GPL-3.0-only](../LICENSE)。第三方组件保留各自许可。使用风险见[免责声明](../DISCLAIMER.md)。
+请核对当前提交的[非商业使用与署名许可证](../LICENSE)。二创保留「原作者：爱吃橘子」、来源、版权和修改说明。禁止利用受新许可约束的作品开展商业经营或诈骗。历史 [GPL-3.0-only](licenses/GPL-3.0-only.txt) 副本和第三方组件保留各自许可。另见[风险提示](../DISCLAIMER.md)、[隐私政策（审阅稿）](../PRIVACY.md)和[服务协议（审阅稿）](../TERMS.md)。
+
+### 隐私政策与服务协议的发布前检查
+
+目前仅提供审阅稿，应用仍按已发布版本运行。公布前请逐项核实下列事项。
+
+1. 核对个人信息处理者、受托方、数据流向、云地域、备份清理和权利申请渠道。试收一封隐私申请，核实能否按承诺期限反馈。公开的 GitHub Issues 不接收用户的私人资料。告知内容参照[《网络数据安全管理条例》第 21 至 24 条](https://www.cac.gov.cn/2024-09/30/c_1729384452307680.htm)和[《App 违法违规收集使用个人信息行为认定方法》](https://www.cac.gov.cn/2019-12/27/c_1578986455686625.htm)。
+2. 分别核查日志类别、轮转、法定留存和备份恢复。Nginx 保留 14 份轮转文件不代表满足全部安全日志要求。适用[《网络安全法》第 23 条](https://www.most.gov.cn/ztzl/qmgjaqjyr/202604/t20260407_196343.html)时，按规定留存相关网络日志不少于六个月。不得以此为由保存屏幕内容、口令和认证令牌。
+3. 核实公共 STUN 探测、接收方、委托处理和可能的跨境路径。参照[《个人信息保护法》第 23、28 至 31、38 至 39、55 至 56 条](https://www.cac.gov.cn/2021-08/20/c_1631050028355286.htm)，依法完成影响评估、相应告知和必要的单独同意。在完成核查和所需程序前，不能将默认探测视作用户已同意。核查[公共探测服务说明](https://developers.cloudflare.com/realtime/sfu/get-started/connection-patterns/)与[对方隐私政策](https://www.cloudflare.com/privacypolicy/)。
+4. 后续接入须分别验证首次安装、覆盖升级、拒绝、撤回、开机恢复和离线查看。核查自动更新检查、配对重连、后台服务及诊断写入时机。明确告知旧用户未确认前后台接收可能暂停，提供撤回和处理既有配对数据的途径。避免默认勾选、重复弹窗和以一次同意代替逐次授权。
+5. 明示涉及非商业限制、署名、服务终止和责任的条款。核对[《民法典》第 496 至 498、506 条](https://www.samr.gov.cn/zw/zfxxgk/fdzdgknr/bgt/art/2023/art_60fb3863b7364b759123a42d1df568ca.html)、[《反电信网络诈骗法》第 25 条](https://sdca.miit.gov.cn/zwgk/fgbz/art/2023/art_fbcef7bd763e4993be6151201798cd8c.html)及[《计算机软件保护条例》](https://ipc.court.gov.cn/zh-cn/news/view-6245.html)。留存发布文本、版本、生效日期和必要的确认记录，避免对旧版 [GPLv3](licenses/GPL-3.0-only.txt) 副本追加条件。
 
 ### 配套资料
 

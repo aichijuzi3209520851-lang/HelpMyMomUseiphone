@@ -2,7 +2,9 @@
 
 当前发布版本 **v2.2.0 / versionCode 17**，2026-12-17。更新文件存放在既有服务器。
 
-[返回首页](../README.md) · [实屏图册](design/glass/README.md) · [发布验证](#v220-发布验证) · [开源协议](../LICENSE)
+[返回首页](../README.md) · [实屏图册](design/glass/README.md) · [发布验证](#v220-发布验证) · [作品许可](../LICENSE)
+
+本页记录的已发布 APK 沿用随包授权。仓库许可变更不改变旧版 APK 和对应源码的原有权利。下一次发布前应核对[隐私政策](../PRIVACY.md)和[服务协议](../TERMS.md)的审阅、生效与实际接入状态。
 
 ## 手机使用方法
 
@@ -76,7 +78,7 @@ Nginx `location ^~ /assist/updates/` 直接读取该目录，关闭目录列表�
 5. 用内置证书校验 HTTPS 请求，检查清单及完整 APK 摘要；用旧版 App 走完整在线安装，并检查配对数据保留、服务健康和原有协助流程。
 6. 按发布顺序保留最新和上一版两份正式 APK。公网校验和旧版更新验证成功后，确认清单、上一份回滚清单均未引用待删除文件，再按完整文件名清理更旧的 APK 和暂存副本。不清理签名、数据库和配置备份。
 
-对外分发时，核对发布版本与[构建配置](../app/build.gradle.kts)一致，保留完整的 [GPL 第 3 版](../LICENSE) 及适用的第三方许可声明，按协议提供相应源代码。同步更新首页、实屏图册、使用指南和本页的实际验证记录。
+对外分发时，核对发布版本与[构建配置](../app/build.gradle.kts)一致，按本次发布所用源码及实际授权附上[对应许可证](../LICENSE)、作者署名和第三方声明。对历史 [GPL 第 3 版](licenses/GPL-3.0-only.txt) 发布物，继续按原许可提供对应源码和完整许可文本，不要用新许可覆盖已发布的归档。同步更新首页、实屏图册、使用指南和本页的实际验证记录。
 
 PowerShell 生成清单的示例（先把变量改为本次构建的版本）：
 
@@ -120,7 +122,7 @@ curl --fail --cacert /etc/nginx/ssl/assist.crt \
 
 ## v2.2.0 发布验证
 
-2026-12-17 发布「晴湾」。[v2.2.0 对应源码](https://github.com/aichijuzi3209520851-lang/HelpMyMomUseiphone/tree/v2.2.0) · [GPL-3.0-only](../LICENSE)
+2026-12-17 发布「晴湾」。[v2.2.0 对应源码](https://github.com/aichijuzi3209520851-lang/HelpMyMomUsephone/tree/v2.2.0) · [GPL-3.0-only](licenses/GPL-3.0-only.txt)
 
 包名 `com.lcw.assist`，versionCode 17，minSdk 24，targetSdk 37。沿用原正式签名，APK v2 验签通过。两张原创背景在正式包内与源文件逐字节一致。
 
